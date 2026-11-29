@@ -5,6 +5,10 @@ class ShareLinkResponse(BaseModel):
     url: str | None
 
 
+class SharedFavoriteResponse(BaseModel):
+    favorite_id: int
+
+
 class PublicPhotoResponse(BaseModel):
     id: int
     url: str

@@ -4,7 +4,11 @@ import traceback
 
 from ddtrace.trace import TraceFilter
 
-SHARE_URL = re.compile(r"(/api/v1/public/listings/|/s/)[^/?#\s\"'<>]+")
+SHARE_URL = re.compile(
+    r"(/api/v1/public/listings/|/s/|%2fapi%2fv1%2fpublic%2flistings%2f|%2fs%2f)"
+    r"[^/?#\s\"'<>%&]+",
+    re.IGNORECASE,
+)
 SHARE_MANAGEMENT_PATH = re.compile(r"^/api/v1/favorites/\d+/share$")
 PRIVACY_HEADERS = {
     "cache-control": "no-store",

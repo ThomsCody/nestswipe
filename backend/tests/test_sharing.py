@@ -160,6 +160,74 @@ async def test_share_token_cannot_authenticate_private_endpoints(
     assert response.status_code == 403
 
 
+async def test_shared_link_resolves_to_editable_favorite_for_household_member(
+    client, auth_headers, favorite, db_session, test_user
+):
+    member = User(
+        google_id="member",
+        email="member@example.com",
+        name="Member",
+        household_id=test_user.household_id,
+    )
+    db_session.add(member)
+    await db_session.commit()
+    headers = {"Authorization": f"Bearer {create_access_token(member.id)}"}
+    public = await shared_url(client, auth_headers, favorite)
+    response = await client.get(public + "/favorite", headers=headers)
+    assert response.status_code == 200
+    assert response.json() == {"favorite_id": favorite.id}
+    assert response.headers["cache-control"] == "no-store"
+    assert response.headers["referrer-policy"] == "no-referrer"
+    normal = f"/api/v1/favorites/{response.json()['favorite_id']}"
+    detail = await client.get(normal, headers=headers)
+    assert detail.status_code == 200
+    assert detail.json()["comments"][0]["body"] == "Private note"
+    comment = await client.post(
+        normal + "/comments", json={"body": "Let's visit!"}, headers=headers
+    )
+    assert comment.status_code == 200
+    assert comment.json()["user_name"] == "Member"
+    # The public response remains allowlisted, even for an authenticated member.
+    assert "comments" not in (await client.get(public, headers=headers)).json()
+    await client.delete(f"/api/v1/favorites/{favorite.id}/share", headers=auth_headers)
+    assert (await client.get(public + "/favorite", headers=headers)).status_code == 404
+
+
+async def test_shared_favorite_resolution_requires_household_membership(
+    client, auth_headers, favorite, db_session
+):
+    public = await shared_url(client, auth_headers, favorite)
+    household = Household(name="Other household")
+    db_session.add(household)
+    await db_session.flush()
+    other = User(
+        google_id="other",
+        email="other@example.com",
+        name="Other",
+        household_id=household.id,
+    )
+    db_session.add(other)
+    await db_session.commit()
+    headers = {"Authorization": f"Bearer {create_access_token(other.id)}"}
+    denied = await client.get(public + "/favorite", headers=headers)
+    invalid = await client.get(
+        "/api/v1/public/listings/" + "x" * 43 + "/favorite", headers=headers
+    )
+    malformed = await client.get(
+        "/api/v1/public/listings/invalid/favorite", headers=auth_headers
+    )
+    assert denied.status_code == invalid.status_code == malformed.status_code == 404
+    assert denied.json() == invalid.json() == malformed.json()
+    assert (await client.get(public + "/favorite")).status_code in {401, 403}
+    share_token = public.rsplit("/", 1)[1]
+    assert (
+        await client.get(
+            public + "/favorite", headers={"Authorization": f"Bearer {share_token}"}
+        )
+    ).status_code == 401
+    assert (await client.get(public, headers=headers)).status_code == 200
+
+
 @pytest.mark.parametrize("stored_type", ["image/jpeg", "image/jpg"])
 async def test_photo_access_is_scoped_to_shared_listing_and_revocation(
     client, auth_headers, favorite, db_session, test_user, monkeypatch, stored_type

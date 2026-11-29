@@ -126,5 +126,5 @@ it("places a single share icon beside back navigation above the listing photos",
   expect(share.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(screen.getAllByRole("button", { name: "Share listing" })).toHaveLength(1);
   expect(screen.queryByText(/Anyone with the link/)).not.toBeInTheDocument();
-  expect(client.get).not.toHaveBeenCalledWith("/favorites/42/share");
+  expect(client.get).toHaveBeenCalledWith("/favorites/42/share", expect.objectContaining({ signal: expect.any(AbortSignal) }));
 });

@@ -127,10 +127,10 @@ export default function ShareFavorite({ favoriteId }: { favoriteId: number }) {
   const share = useQuery<ShareLink>({
     queryKey,
     queryFn: ({ signal }) => client.get(`/favorites/${favoriteId}/share`, { signal }).then((response) => response.data),
-    enabled: isOpen && !mutation.isPending,
+    enabled: !mutation.isPending,
     staleTime: 0,
     gcTime: 0,
-    refetchOnWindowFocus: false,
+    refetchOnWindowFocus: true,
   });
 
   const closeDialog = useCallback(() => {
@@ -143,7 +143,10 @@ export default function ShareFavorite({ favoriteId }: { favoriteId: number }) {
     sessionRef.current += 1;
     openRef.current = true;
     setMessage("");
-    if (!mutation.isPending) mutation.reset();
+    if (!mutation.isPending) {
+      mutation.reset();
+      void share.refetch();
+    }
     setIsOpen(true);
   }
 
@@ -152,6 +155,7 @@ export default function ShareFavorite({ favoriteId }: { favoriteId: number }) {
   }
 
   const url = share.data?.url;
+  const sharingEnabled = !!url;
   const busy = mutation.isPending || copying;
   const previousSessionPending = mutation.isPending && mutation.variables?.session !== sessionRef.current;
   const loading = share.isPending || share.isFetching || previousSessionPending;
@@ -159,9 +163,9 @@ export default function ShareFavorite({ favoriteId }: { favoriteId: number }) {
 
   return (
     <>
-      <button ref={triggerRef} type="button" aria-label="Share listing" title="Share listing" aria-haspopup="dialog" aria-expanded={isOpen} onClick={openDialog} className="flex h-11 min-h-11 w-11 min-w-11 items-center justify-center rounded-full text-gray-500 hover:bg-gray-100 hover:text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2">
+      <button ref={triggerRef} type="button" aria-label={sharingEnabled ? "Sharing enabled. Manage shared link" : "Share listing"} title={sharingEnabled ? "Sharing enabled. Manage shared link" : "Share listing"} aria-haspopup="dialog" aria-expanded={isOpen} onClick={openDialog} className={`flex h-11 min-h-11 w-11 min-w-11 items-center justify-center rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2 ${sharingEnabled ? "bg-indigo-100 text-indigo-700 hover:bg-indigo-200" : "text-gray-500 hover:bg-gray-100 hover:text-gray-900"}`}>
         <svg aria-hidden="true" className="h-5 w-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" strokeWidth={1.8}>
-          <path strokeLinecap="round" strokeLinejoin="round" d="M12 16V3m-4 4 4-4 4 4M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6" />
+          <path strokeLinecap="round" strokeLinejoin="round" d={sharingEnabled ? "M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" : "M12 16V3m-4 4 4-4 4 4M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"} />
         </svg>
       </button>
       {isOpen && (

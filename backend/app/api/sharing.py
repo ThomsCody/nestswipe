@@ -18,6 +18,7 @@ from app.models.user import User
 from app.schemas.sharing import (
     PublicListingResponse,
     PublicPhotoResponse,
+    SharedFavoriteResponse,
     ShareLinkResponse,
 )
 from app.services.photo_storage import get_storage
@@ -120,6 +121,23 @@ async def revoke_share_link(
 
 def valid_token(token: str) -> bool:
     return re.fullmatch(r"[A-Za-z0-9_-]{43}", token) is not None
+
+
+@public_router.get("/{token}/favorite", response_model=SharedFavoriteResponse)
+async def resolve_shared_favorite(token: str, user: CurrentUser, db: DatabaseSession):
+    if not valid_token(token):
+        raise unavailable()
+    favorite_id = await db.scalar(
+        select(Favorite.id)
+        .join(FavoriteShare, FavoriteShare.favorite_id == Favorite.id)
+        .where(
+            FavoriteShare.token == token,
+            Favorite.household_id == user.household_id,
+        )
+    )
+    if favorite_id is None:
+        raise unavailable()
+    return SharedFavoriteResponse(favorite_id=favorite_id)
 
 
 @public_router.get("/{token}", response_model=PublicListingResponse)

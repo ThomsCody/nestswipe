@@ -25,11 +25,12 @@ beforeEach(() => {
 
 it("creates only after a click, copies a stable link and can replace and revoke it", async () => {
   renderWithProviders(<ShareFavorite favoriteId={42} />, { token: "t" });
-  fireEvent.click(screen.getByRole("button", { name: "Share listing" }));
+  fireEvent.click(screen.getByRole("button", { name: /Share listing|Sharing enabled/ }));
   const create = await screen.findByRole("button", { name: "Create and copy link" });
   expect(client.post).not.toHaveBeenCalled();
   fireEvent.click(create);
   await screen.findByText("Link copied.");
+  expect(screen.getByRole("button", { name: "Sharing enabled. Manage shared link" })).toBeVisible();
   expect(client.post).toHaveBeenCalledWith("/favorites/42/share");
   expect(writeText).toHaveBeenCalledWith(url);
   expect(screen.getByRole("link", { name: "Preview shared listing" })).toHaveAttribute("target", "_blank");
@@ -48,7 +49,7 @@ it("loads an existing link and keeps a selectable URL when clipboard access fail
   currentUrl = url;
   writeText.mockRejectedValue(new Error("Clipboard denied"));
   renderWithProviders(<ShareFavorite favoriteId={42} />, { token: "t" });
-  fireEvent.click(screen.getByRole("button", { name: "Share listing" }));
+  fireEvent.click(screen.getByRole("button", { name: /Share listing|Sharing enabled/ }));
   fireEvent.click(await screen.findByRole("button", { name: "Copy link" }));
   expect(await screen.findByText("Select and copy the link below.")).toBeVisible();
   expect(screen.getByLabelText("Share link")).toHaveAttribute("readonly");
@@ -61,7 +62,7 @@ it("preserves the current link after a failed revoke and supports retry", async 
   currentUrl = url;
   vi.mocked(client.delete).mockRejectedValueOnce(new Error("Offline"));
   renderWithProviders(<ShareFavorite favoriteId={42} />, { token: "t" });
-  fireEvent.click(screen.getByRole("button", { name: "Share listing" }));
+  fireEvent.click(screen.getByRole("button", { name: /Share listing|Sharing enabled/ }));
   fireEvent.click(await screen.findByRole("button", { name: "Stop sharing" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Could not update sharing");
   expect(screen.getByLabelText("Share link")).toHaveValue(url);
@@ -73,7 +74,7 @@ it("disables competing actions while creation is pending", async () => {
   let completeCreation!: (response: { data: { url: string } }) => void;
   vi.mocked(client.post).mockReturnValue(new Promise((resolve) => { completeCreation = resolve; }));
   renderWithProviders(<ShareFavorite favoriteId={42} />, { token: "t" });
-  fireEvent.click(screen.getByRole("button", { name: "Share listing" }));
+  fireEvent.click(screen.getByRole("button", { name: /Share listing|Sharing enabled/ }));
   fireEvent.click(await screen.findByRole("button", { name: "Create and copy link" }));
   expect(await screen.findByRole("button", { name: "Creating link…" })).toBeDisabled();
   fireEvent.click(screen.getByRole("button", { name: "Creating link…" }));
@@ -84,16 +85,16 @@ it("disables competing actions while creation is pending", async () => {
 });
 
 
-it("starts with one icon and loads settings only when the modal is opened", async () => {
+it("starts with one icon and checks sharing without opening the modal", async () => {
   const { container } = renderWithProviders(<ShareFavorite favoriteId={42} />, { token: "t" });
-  const trigger = screen.getByRole("button", { name: "Share listing" });
+  const trigger = screen.getByRole("button", { name: /Share listing|Sharing enabled/ });
   expect(trigger).toHaveAttribute("title", "Share listing");
   expect(trigger).toHaveTextContent("");
   expect(screen.getAllByRole("button")).toHaveLength(1);
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  expect(client.get).not.toHaveBeenCalled();
+  await waitFor(() => expect(client.get).toHaveBeenCalledWith("/favorites/42/share", expect.objectContaining({ signal: expect.any(AbortSignal) })));
   fireEvent.click(trigger);
-  const modal = await screen.findByRole("dialog", { name: "Share listing" });
+  const modal = await screen.findByRole("dialog", { name: /Share listing|Sharing enabled/ });
   expect(modal).toHaveAttribute("aria-modal", "true");
   expect(container).not.toContainElement(modal);
   expect(document.body).toContainElement(modal);
@@ -105,7 +106,7 @@ it("traps keyboard focus, closes with Escape and restores focus and scroll", asy
   document.body.style.overflow = "auto";
   renderWithProviders(<ShareFavorite favoriteId={42} />, { token: "t" });
   const user = userEvent.setup();
-  const trigger = screen.getByRole("button", { name: "Share listing" });
+  const trigger = screen.getByRole("button", { name: /Share listing|Sharing enabled/ });
   await user.click(trigger);
   await screen.findByRole("button", { name: "Copy link" });
   const close = screen.getByRole("button", { name: "Close sharing" });
@@ -125,12 +126,12 @@ it("traps keyboard focus, closes with Escape and restores focus and scroll", asy
 it("closes on the backdrop, and resets clipboard messages on reopening", async () => {
   currentUrl = url;
   renderWithProviders(<ShareFavorite favoriteId={42} />, { token: "t" });
-  fireEvent.click(screen.getByRole("button", { name: "Share listing" }));
+  fireEvent.click(screen.getByRole("button", { name: /Share listing|Sharing enabled/ }));
   fireEvent.click(await screen.findByRole("button", { name: "Copy link" }));
   await screen.findByText("Link copied.");
   fireEvent.click(screen.getByRole("dialog").parentElement!);
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Share listing" }));
+  fireEvent.click(screen.getByRole("button", { name: /Share listing|Sharing enabled/ }));
   await screen.findByRole("button", { name: "Copy link" });
   expect(screen.queryByText("Link copied.")).not.toBeInTheDocument();
   expect(client.get).toHaveBeenCalledTimes(2);
@@ -140,7 +141,7 @@ it("can close during creation and reopen with the completed link without copying
   let completeCreation!: (response: { data: { url: string } }) => void;
   vi.mocked(client.post).mockReturnValue(new Promise((resolve) => { completeCreation = resolve; }));
   renderWithProviders(<ShareFavorite favoriteId={42} />, { token: "t" });
-  fireEvent.click(screen.getByRole("button", { name: "Share listing" }));
+  fireEvent.click(screen.getByRole("button", { name: /Share listing|Sharing enabled/ }));
   fireEvent.click(await screen.findByRole("button", { name: "Create and copy link" }));
   await screen.findByRole("button", { name: "Creating link…" });
   fireEvent.click(screen.getByRole("button", { name: "Close sharing" }));
@@ -149,7 +150,7 @@ it("can close during creation and reopen with the completed link without copying
   currentUrl = url;
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   expect(writeText).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Share listing" }));
+  fireEvent.click(screen.getByRole("button", { name: /Share listing|Sharing enabled/ }));
   expect(await screen.findByRole("button", { name: "Copy link" })).toBeEnabled();
   expect(screen.getByLabelText("Share link")).toHaveValue(url);
   expect(screen.queryByText("Link copied.")).not.toBeInTheDocument();
@@ -160,11 +161,11 @@ it("waits for pending creation before refreshing a reopened modal", async () => 
   let completeCreation!: (response: { data: { url: string } }) => void;
   vi.mocked(client.post).mockReturnValue(new Promise((resolve) => { completeCreation = resolve; }));
   renderWithProviders(<ShareFavorite favoriteId={42} />, { token: "t" });
-  fireEvent.click(screen.getByRole("button", { name: "Share listing" }));
+  fireEvent.click(screen.getByRole("button", { name: /Share listing|Sharing enabled/ }));
   fireEvent.click(await screen.findByRole("button", { name: "Create and copy link" }));
   await screen.findByRole("button", { name: "Creating link…" });
   fireEvent.click(screen.getByRole("button", { name: "Close sharing" }));
-  fireEvent.click(screen.getByRole("button", { name: "Share listing" }));
+  fireEvent.click(screen.getByRole("button", { name: /Share listing|Sharing enabled/ }));
   expect(await screen.findByText("Updating sharing…")).toBeVisible();
   expect(client.get).toHaveBeenCalledTimes(1);
   expect(screen.queryByRole("button", { name: "Create and copy link" })).not.toBeInTheDocument();
@@ -179,8 +180,27 @@ it("waits for pending creation before refreshing a reopened modal", async () => 
 it("offers retry after a sharing settings load failure", async () => {
   vi.mocked(client.get).mockRejectedValueOnce(new Error("Offline"));
   renderWithProviders(<ShareFavorite favoriteId={42} />, { token: "t" });
-  fireEvent.click(screen.getByRole("button", { name: "Share listing" }));
+  fireEvent.click(screen.getByRole("button", { name: /Share listing|Sharing enabled/ }));
   expect(await screen.findByRole("alert")).toHaveTextContent("Could not load sharing settings");
   fireEvent.click(screen.getByRole("button", { name: "Retry" }));
   expect(await screen.findByRole("button", { name: "Create and copy link" })).toBeEnabled();
+});
+
+it("shows sharing status before opening the modal and updates it after revocation", async () => {
+  currentUrl = url;
+  const { queryClient } = renderWithProviders(<ShareFavorite favoriteId={42} />, { token: "t" });
+  const enabled = await screen.findByRole("button", { name: "Sharing enabled. Manage shared link" });
+  expect(enabled).toHaveClass("bg-indigo-100", "text-indigo-700");
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  const activeIcon = enabled.querySelector("path")!.getAttribute("d");
+  fireEvent.click(enabled);
+  fireEvent.click(await screen.findByRole("button", { name: "Stop sharing" }));
+  const disabled = await screen.findByRole("button", { name: "Share listing" });
+  expect(disabled).not.toHaveClass("bg-indigo-100");
+  expect(disabled.querySelector("path")!.getAttribute("d")).not.toBe(activeIcon);
+  fireEvent.click(screen.getByRole("button", { name: "Close sharing" }));
+  // Another household member enabling sharing is reflected on refresh too.
+  currentUrl = replacement;
+  await queryClient.refetchQueries({ queryKey: ["favorite-share", 42] });
+  expect(await screen.findByRole("button", { name: "Sharing enabled. Manage shared link" })).toBeVisible();
 });
