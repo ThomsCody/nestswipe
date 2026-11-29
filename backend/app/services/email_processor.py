@@ -41,6 +41,7 @@ SOURCES = {
     "no.reply@leboncoin.fr": "leboncoin",
     "junot.fr": "junot",
     "jinka.fr": "jinka",
+    "engelvoelkers.com": "engelvoelkers",
 }
 
 # Gmail may delay indexing emails by a few minutes after delivery.

@@ -11,7 +11,7 @@ from curl_cffi import CurlFollow
 from curl_cffi.requests import AsyncSession
 
 from app.config import settings
-from app.services import listing_metrics, web_data_scraper
+from app.services import engelvoelkers, listing_metrics, web_data_scraper
 from app.services.listing_contact import extract_contact, normalize_phone
 
 logger = logging.getLogger(__name__)
@@ -138,6 +138,7 @@ URL_SOURCE_MAP = {
     "junot.fr": "junot",
     "leboncoin.fr": "leboncoin",
     "jinka.fr": "jinka",
+    "engelvoelkers.com": "engelvoelkers",
 }
 
 
@@ -196,6 +197,12 @@ def _clean_url(url: str) -> str:
 
 def _extract_source_id(url: str, source: str) -> str | None:
     """Extract the listing source ID from a resolved URL."""
+    if source == "engelvoelkers":
+        match = re.search(
+            rf"/(?:exposee|exposes)/({engelvoelkers.UUID_PATTERN})/?$",
+            urlparse(url).path,
+        )
+        return match[1].lower() if match else None
     if source == "seloger":
         # Current SeLoger URLs end in an alphanumeric ID (no .htm suffix).
         match = re.fullmatch(r"/annonce/[^?#]+/([A-Za-z0-9]{8,})/?", urlparse(url).path)
@@ -261,6 +268,8 @@ def _jinka_photo_target(url: str) -> str | None:
 
 def _is_valid_photo(url: str, source: str) -> bool:
     """Check if a URL looks like a valid property photo."""
+    if source == "engelvoelkers":
+        return engelvoelkers.photo_id(url) is not None
     lower = url.lower()
     if not lower.startswith("http"):
         return False
@@ -314,6 +323,22 @@ def _extract_photos_from_html(
     seen_base: set[str] = set()
     photos: list[str] = []
 
+    engel_listing = (
+        engelvoelkers.extract_listing(soup) if source == "engelvoelkers" else {}
+    )
+    pictures = engel_listing.get("pictures", [])
+    engel_urls = (
+        [
+            picture["url"]
+            for picture in pictures
+            if isinstance(picture, dict)
+            and isinstance(picture.get("url"), str)
+            and picture.get("pictureType") == "PICTURE"
+        ]
+        if isinstance(pictures, list)
+        else []
+    )
+
     # Jinka renders only the first five gallery images. Its listing JSON-LD
     # includes the full gallery; use that instead of agency logos and UI images.
     jinka_urls: list[str] = []
@@ -362,7 +387,9 @@ def _extract_photos_from_html(
             if label_match:
                 raw_labels[url] = label_match.group(1)
 
-    if jinka_urls:
+    if engel_listing:
+        candidate_urls = engel_urls
+    elif jinka_urls:
         candidate_urls = jinka_urls
     elif mms_seloger_urls:
         candidate_urls = mms_seloger_urls
@@ -422,9 +449,10 @@ def _extract_photos_from_html(
         if not _is_valid_photo(url, source):
             continue
         jinka_target = _jinka_photo_target(url) if source == "jinka" else None
-        normalized = url if jinka_target else _normalize_photo_url(url)
+        engel_id = engelvoelkers.photo_id(url) if source == "engelvoelkers" else None
+        normalized = url if jinka_target or engel_id else _normalize_photo_url(url)
         base = normalized.split("?")[0]
-        photo_id = jinka_target or base.rsplit("/", 1)[-1]
+        photo_id = jinka_target or engel_id or base.rsplit("/", 1)[-1]
         if photo_id in seen_base:
             continue
         seen_base.add(photo_id)
@@ -768,6 +796,18 @@ async def _scrape_listing(
                     resp.text, source
                 )
                 result.page_text = _extract_page_text(resp.text)
+                if source == "engelvoelkers":
+                    details = engelvoelkers.extract_listing(
+                        BeautifulSoup(resp.text, "html.parser")
+                    )
+                    if re.fullmatch(r"W-[A-Z0-9]+", str(details.get("utag", ""))):
+                        result.source_id = details["utag"]
+                    if details:
+                        result.page_text = (
+                            engelvoelkers.listing_text(details)
+                            + "\n"
+                            + (result.page_text or "")
+                        )[:PAGE_TEXT_MAX_CHARS]
                 for key, value in extract_contact(resp.text, final_url).items():
                     setattr(result, key, value)
                 logger.info(

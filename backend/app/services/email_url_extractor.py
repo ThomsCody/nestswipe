@@ -7,6 +7,8 @@ links pointing to property listings.  One LLM call, small input, tiny output.
 
 import json
 import logging
+import re
+from urllib.parse import urlparse
 
 from bs4 import BeautifulSoup
 from ddtrace.llmobs.decorators import task
@@ -83,6 +85,30 @@ async def extract_listing_urls(
         return [], 0, 0
 
     logger.info("Extracted %d <a> tags from %s email", len(links), source)
+
+    if source == "engelvoelkers":
+        listing_urls = []
+        for _, href, text in links:
+            try:
+                parsed = urlparse(href)
+            except ValueError:
+                continue
+            if parsed.scheme != "https" or parsed.username or parsed.password:
+                continue
+            direct = parsed.hostname in {
+                "hub.engelvoelkers.com",
+                "www.engelvoelkers.com",
+                "engelvoelkers.com",
+            } and re.search(r"/(?:exposee|exposes)/[^/]+/?$", parsed.path)
+            tracked = (
+                parsed.hostname == "email.mail-leadhub.engelvoelkers.com"
+                and parsed.path.startswith("/c/")
+                and "expos" in text.casefold()
+            )
+            if direct or tracked:
+                listing_urls.append(href)
+        if listing_urls:
+            return list(dict.fromkeys(listing_urls)), 0, 0
 
     # Build index→href lookup
     href_by_idx: dict[int, str] = {idx: href for idx, href, _ in links}
