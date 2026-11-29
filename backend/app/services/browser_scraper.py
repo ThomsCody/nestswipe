@@ -301,6 +301,31 @@ def _normalize_photo_url(url: str) -> str:
     return normalized
 
 
+def _seloger_gallery_urls(soup: BeautifulSoup) -> list[str]:
+    """Read the current property's gallery independently of its image CDN."""
+    script = soup.find("script", id="__UFRN_LIFECYCLE_SERVERREQUEST__")
+    if script is None:
+        return []
+    try:
+        text = script.string or ""
+        start = text.index("JSON.parse(") + len("JSON.parse(")
+        encoded, _ = json.JSONDecoder().raw_decode(text[start:].lstrip())
+        data = json.loads(encoded)
+        medias = data["app_cldp"]["data"]["classified"]["domains"]["medias"]
+        urls = []
+        for key in ("images", "floorplans"):
+            images = medias.get(key, [])
+            if isinstance(images, list):
+                urls.extend(
+                    image["url"]
+                    for image in images
+                    if isinstance(image, dict) and isinstance(image.get("url"), str)
+                )
+        return urls
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return []
+
+
 def _extract_photos_from_html(
     html: str, source: str
 ) -> tuple[list[str], dict[str, str]]:
@@ -322,6 +347,7 @@ def _extract_photos_from_html(
 
     seen_base: set[str] = set()
     photos: list[str] = []
+    seloger_urls = _seloger_gallery_urls(soup) if source == "seloger" else []
 
     engel_listing = (
         engelvoelkers.extract_listing(soup) if source == "engelvoelkers" else {}
@@ -391,6 +417,8 @@ def _extract_photos_from_html(
         candidate_urls = engel_urls
     elif jinka_urls:
         candidate_urls = jinka_urls
+    elif seloger_urls:
+        candidate_urls = seloger_urls
     elif mms_seloger_urls:
         candidate_urls = mms_seloger_urls
     else:
@@ -450,7 +478,12 @@ def _extract_photos_from_html(
             continue
         jinka_target = _jinka_photo_target(url) if source == "jinka" else None
         engel_id = engelvoelkers.photo_id(url) if source == "engelvoelkers" else None
-        normalized = url if jinka_target or engel_id else _normalize_photo_url(url)
+        # Gallery URLs can be signed, including their transformation parameters.
+        normalized = (
+            url
+            if jinka_target or engel_id or url in seloger_urls
+            else _normalize_photo_url(url)
+        )
         base = normalized.split("?")[0]
         photo_id = jinka_target or engel_id or base.rsplit("/", 1)[-1]
         if photo_id in seen_base:

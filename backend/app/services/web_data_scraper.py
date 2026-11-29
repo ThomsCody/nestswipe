@@ -34,7 +34,8 @@ def _key(url: str) -> str:
     parsed = urlparse(url)
     identity = _extract_source_id(url, "seloger")
     value = f"{parsed.hostname.removeprefix('www.')}:{identity}" if identity else url
-    return hashlib.sha256(value.encode()).hexdigest()
+    # Parsed galleries from the old extractor may contain only a cover image.
+    return hashlib.sha256(f"gallery-v2:{value}".encode()).hexdigest()
 
 
 def _target(url: str) -> str | None:

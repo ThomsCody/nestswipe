@@ -1,7 +1,10 @@
 """Recovery preserves listing identity and caches successes without request quotas."""
 
 import asyncio
+import hashlib
 import json
+import sqlite3
+import time
 from dataclasses import asdict
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -84,6 +87,28 @@ async def test_recovers_and_caches_parsed_listing_across_workers(
         "success",
         "cache_hit",
     ]
+
+
+async def test_old_gallery_cache_does_not_hide_parser_fixes(state, api):
+    legacy_key = hashlib.sha256(b"seloger.com:267446L6C3DU").hexdigest()
+    stale = {
+        "resolved_url": URL,
+        "page_text": "Old parsed listing",
+        "photo_urls": ["https://example.com/cover-only.jpg"],
+    }
+    with sqlite3.connect(web.settings.decodo_web_data_state_path) as db:
+        db.execute(
+            "CREATE TABLE cache (key TEXT PRIMARY KEY, "
+            "expires REAL NOT NULL, listing TEXT NOT NULL)"
+        )
+        db.execute(
+            "INSERT INTO cache VALUES (?, ?, ?)",
+            (legacy_key, time.time() + 86400, json.dumps(stale)),
+        )
+    assert await web.cached_listing(URL) is None
+    refreshed = await web.recover_listing(URL)
+    assert refreshed.photo_urls == ["https://mms.seloger.com/photo/living-room.jpg"]
+    assert len(api.calls) == 1
 
 
 async def test_tracking_cache_also_covers_canonical_listing(state, api):
