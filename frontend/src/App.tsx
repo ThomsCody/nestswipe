@@ -8,6 +8,7 @@ import FavoriteDetail from "@/pages/FavoriteDetail";
 import Archives from "@/pages/Archives";
 import ArchiveDetail from "@/pages/ArchiveDetail";
 import Settings from "@/pages/Settings";
+import SharedListing from "@/pages/SharedListing";
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { token, loading } = useAuth();
@@ -24,6 +25,7 @@ export default function App() {
   return (
     <Routes>
       <Route path="/login" element={<Login />} />
+      <Route path="/s/:token" element={<SharedListing />} />
       <Route
         element={
           <ProtectedRoute>

@@ -1,7 +1,7 @@
 import { useState, useRef, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import type { Listing, Comment, PriceHistoryEntry } from "@/types";
-import Gallery from "@/components/Gallery";
+import Gallery, { type GalleryPhoto } from "@/components/Gallery";
 import PriceTrend from "@/components/PriceTrend";
 
 /* ------------------------------------------------------------------ */
@@ -317,14 +317,34 @@ function CommentsSection({ comments, onAdd, onDelete, isAdding, householdMembers
 /*  Main shared detail view                                           */
 /* ------------------------------------------------------------------ */
 
+export interface ListingDisplayData {
+  title: string;
+  source: string;
+  description?: string | null;
+  price?: number | null;
+  sqm?: number | null;
+  price_per_sqm?: number | null;
+  bedrooms?: number | null;
+  rooms?: number | null;
+  toilets?: number | null;
+  floor?: number | null;
+  city?: string | null;
+  district?: string | null;
+  external_url?: string | null;
+  photos: GalleryPhoto[];
+  first_seen_at?: string;
+  last_seen_at?: string;
+}
+
 export interface ListingDetailViewProps {
-  listing: Listing;
+  listing: ListingDisplayData;
   priceHistory: PriceHistoryEntry[];
-  backLabel: string;
-  backTo: string;
+  backLabel?: string;
+  backTo?: string;
+  headerAction?: ReactNode;
   managementPanel?: ReactNode;
   commentsSection?: ReactNode;
-  bottomAction: ReactNode;
+  bottomAction?: ReactNode;
 }
 
 export { ContactForm, CommentsSection };
@@ -334,6 +354,7 @@ export default function ListingDetailView({
   priceHistory,
   backLabel,
   backTo,
+  headerAction,
   managementPanel,
   commentsSection,
   bottomAction,
@@ -342,12 +363,19 @@ export default function ListingDetailView({
 
   return (
     <div className="mx-auto max-w-6xl">
-      <button
-        onClick={() => navigate(backTo)}
-        className="mb-5 min-h-11 text-sm font-medium text-gray-500 hover:text-gray-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-      >
-        &larr; {backLabel}
-      </button>
+      {((backTo && backLabel) || headerAction) && (
+        <div className="mb-5 flex min-h-11 items-center justify-between gap-3">
+          {backTo && backLabel && (
+            <button
+              onClick={() => navigate(backTo)}
+              className="min-h-11 text-sm font-medium text-gray-500 hover:text-gray-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+            >
+              &larr; {backLabel}
+            </button>
+          )}
+          {headerAction && <div className="ml-auto shrink-0">{headerAction}</div>}
+        </div>
+      )}
 
       <div className="-mx-4 sm:mx-0">
         <Gallery
@@ -381,6 +409,7 @@ export default function ListingDetailView({
               {listing.rooms != null && <span>{listing.rooms} p.</span>}
               {listing.toilets != null && <span>{listing.toilets} WC</span>}
               {listing.bedrooms != null && <span>{listing.bedrooms} ch.</span>}
+              {listing.floor != null && <span>Floor {listing.floor}</span>}
             </div>
             {(listing.city || listing.district) && (
               <p className="mt-2 text-sm text-gray-600">
@@ -422,7 +451,7 @@ export default function ListingDetailView({
 
             {commentsSection}
 
-            {!managementPanel && (
+            {!managementPanel && bottomAction && (
               <div className="border-t border-gray-200 pb-8 pt-6">
                 {bottomAction}
               </div>

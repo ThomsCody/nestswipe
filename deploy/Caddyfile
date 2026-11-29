@@ -1,6 +1,13 @@
 nestswipe.freeddns.org {
 	encode gzip
 
+	@shared path /s/* /api/v1/public/listings/* /api/v1/favorites/*/share
+	header @shared {
+		Cache-Control "no-store"
+		Referrer-Policy "no-referrer"
+		X-Robots-Tag "noindex, nofollow, noarchive"
+	}
+
 	handle /api/* {
 		reverse_proxy backend:8000
 	}

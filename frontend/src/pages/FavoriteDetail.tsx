@@ -7,6 +7,7 @@ import ListingDetailView, { ContactForm, CommentsSection } from "@/components/Li
 import type { HouseholdMember } from "@/components/ListingDetailView";
 import ErrorBox from "@/components/ErrorBox";
 import OfferSection from "@/components/OfferSection";
+import ShareFavorite from "@/components/ShareFavorite";
 
 interface FavoriteOwner {
   id: number;
@@ -152,6 +153,7 @@ export default function FavoriteDetail() {
       priceHistory={data.price_history}
       backLabel="Back to favorites"
       backTo="/favorites"
+      headerAction={<ShareFavorite key={`share-${data.id}`} favoriteId={data.id} />}
       managementPanel={
         <>
         <div className="p-5 sm:p-6">

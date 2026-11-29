@@ -1,6 +1,12 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { photoUrl } from "@/api/photos";
-import type { Listing } from "@/types";
+import type { ListingPhoto } from "@/types";
+
+export type GalleryPhoto = ListingPhoto | { id: number; url: string; position: number };
+
+function galleryPhotoUrl(photo: GalleryPhoto): string {
+  return "url" in photo ? photo.url : photoUrl(photo.s3_key);
+}
 
 /* ------------------------------------------------------------------ */
 /*  Lightbox                                                          */
@@ -12,7 +18,7 @@ function Lightbox({
   onClose,
   onChangeIndex,
 }: {
-  photos: Listing["photos"];
+  photos: GalleryPhoto[];
   index: number;
   onClose: () => void;
   onChangeIndex: (i: number) => void;
@@ -88,7 +94,7 @@ function Lightbox({
       )}
 
       <img
-        src={photoUrl(photos[index]!.s3_key)}
+        src={galleryPhotoUrl(photos[index]!)}
         alt=""
         className="max-h-[90vh] max-w-[90vw] object-contain select-none"
         onClick={(e) => e.stopPropagation()}
@@ -118,7 +124,7 @@ function Lightbox({
 /* ------------------------------------------------------------------ */
 
 interface GalleryProps {
-  photos: Listing["photos"];
+  photos: GalleryPhoto[];
   heightClass?: string;
   hideThumbnailsOnMobile?: boolean;
 }
@@ -131,10 +137,17 @@ export default function Gallery({
   const [selected, setSelected] = useState(0);
   const [lightboxOpen, setLightboxOpen] = useState(false);
   const touchStartX = useRef<number | null>(null);
+  const selectedIndex = Math.min(selected, Math.max(0, photos.length - 1));
+
+  useEffect(() => {
+    setSelected((index) => Math.min(index, Math.max(0, photos.length - 1)));
+    if (!photos.length) setLightboxOpen(false);
+  }, [photos.length]);
+
   if (!photos.length) return null;
 
-  const goPrev = () => setSelected((i) => (i - 1 + photos.length) % photos.length);
-  const goNext = () => setSelected((i) => (i + 1) % photos.length);
+  const goPrev = () => setSelected((selectedIndex - 1 + photos.length) % photos.length);
+  const goNext = () => setSelected((selectedIndex + 1) % photos.length);
 
   const onTouchStart = (e: React.TouchEvent) => {
     touchStartX.current = e.touches[0]!.clientX;
@@ -157,7 +170,7 @@ export default function Gallery({
         onTouchEnd={onTouchEnd}
       >
         <img
-          src={photoUrl(photos[selected]!.s3_key)}
+          src={galleryPhotoUrl(photos[selectedIndex]!)}
           alt=""
           className="w-full h-full object-contain"
         />
@@ -184,7 +197,7 @@ export default function Gallery({
               </svg>
             </button>
             <span className="absolute bottom-2 left-1/2 -translate-x-1/2 text-white/70 text-xs bg-black/50 px-2 py-0.5 rounded-full">
-              {selected + 1} / {photos.length}
+              {selectedIndex + 1} / {photos.length}
             </span>
           </>
         )}
@@ -201,11 +214,11 @@ export default function Gallery({
                 type="button"
                 aria-label={`Show photo ${i + 1}`}
                 className={`h-16 w-16 flex-shrink-0 overflow-hidden rounded border-2 ${
-                  i === selected ? "border-indigo-500" : "border-transparent"
+                  i === selectedIndex ? "border-indigo-500" : "border-transparent"
                 }`}
               >
                 <img
-                  src={photoUrl(p.s3_key)}
+                  src={galleryPhotoUrl(p)}
                   alt=""
                   className="h-full w-full object-cover"
                 />
@@ -217,7 +230,7 @@ export default function Gallery({
       {lightboxOpen && (
         <Lightbox
           photos={photos}
-          index={selected}
+          index={selectedIndex}
           onClose={() => setLightboxOpen(false)}
           onChangeIndex={setSelected}
         />

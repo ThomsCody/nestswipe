@@ -2,9 +2,9 @@ import React from "react";
 import ReactDOM from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { datadogRum } from "@datadog/browser-rum";
 import { AuthProvider } from "@/context/AuthContext";
 import App from "./App";
+import { isSharedListingPath, shouldSendRumEvent } from "@/utils/sharePrivacy";
 import "./index.css";
 
 if (import.meta.env.VITE_DD_ENV === "dev") {
@@ -12,8 +12,8 @@ if (import.meta.env.VITE_DD_ENV === "dev") {
   if (link) link.href = "/favicon-dev.svg";
 }
 
-if (import.meta.env.VITE_DD_APPLICATION_ID && import.meta.env.VITE_DD_CLIENT_TOKEN) {
-  datadogRum.init({
+if (!isSharedListingPath(window.location.pathname) && import.meta.env.VITE_DD_APPLICATION_ID && import.meta.env.VITE_DD_CLIENT_TOKEN) {
+  void import("@datadog/browser-rum").then(({ datadogRum }) => datadogRum.init({
     applicationId: import.meta.env.VITE_DD_APPLICATION_ID,
     clientToken: import.meta.env.VITE_DD_CLIENT_TOKEN,
     site: import.meta.env.VITE_DD_SITE || "datadoghq.com",
@@ -26,7 +26,8 @@ if (import.meta.env.VITE_DD_APPLICATION_ID && import.meta.env.VITE_DD_CLIENT_TOK
     trackLongTasks: true,
     allowedTracingUrls: import.meta.env.VITE_DD_ALLOWED_TRACING_URL ? [import.meta.env.VITE_DD_ALLOWED_TRACING_URL] : [],
     defaultPrivacyLevel: "mask-user-input",
-  });
+    beforeSend: (event) => shouldSendRumEvent(event, window.location.pathname),
+  }));
 }
 
 const queryClient = new QueryClient({

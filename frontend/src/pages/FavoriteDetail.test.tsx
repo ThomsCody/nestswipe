@@ -114,3 +114,17 @@ it("rejects negative and over-precision amounts and shows the fee assumptions", 
   expect(within(section).getByText(/6.3185%/)).toBeVisible();
   expect(within(section).getByRole("link", { name: "Tax authority: rates and scale" })).toHaveAttribute("href", expect.stringContaining("impots.gouv.fr"));
 });
+
+
+it("places a single share icon beside back navigation above the listing photos", async () => {
+  setup();
+  const share = await screen.findByRole("button", { name: "Share listing" });
+  const back = screen.getByRole("button", { name: /Back to favorites/ });
+  const title = screen.getByRole("heading", { name: "Paris apartment" });
+  expect(back.parentElement).toContainElement(share);
+  expect(share.closest("aside")).toBeNull();
+  expect(share.compareDocumentPosition(title) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getAllByRole("button", { name: "Share listing" })).toHaveLength(1);
+  expect(screen.queryByText(/Anyone with the link/)).not.toBeInTheDocument();
+  expect(client.get).not.toHaveBeenCalledWith("/favorites/42/share");
+});
