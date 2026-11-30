@@ -134,8 +134,28 @@ services:
       DD_LOGS_CONFIG_CONTAINER_COLLECT_ALL: "true"
       DD_DOGSTATSD_NON_LOCAL_TRAFFIC: "true"
       DD_CONTAINER_EXCLUDE: "name:datadog-agent"
+      DD_SYSTEM_PROBE_SERVICE_MONITORING_ENABLED: "true"
+      DD_ENV: development
+    pid: host
+    cgroup: host
+    cap_add:
+      - SYS_ADMIN
+      - SYS_RESOURCE
+      - SYS_PTRACE
+      - NET_ADMIN
+      - NET_BROADCAST
+      - NET_RAW
+      - IPC_LOCK
+      - CHOWN
+    security_opt:
+      - apparmor:unconfined
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /proc:/host/proc:ro
+      - /sys/fs/cgroup:/host/sys/fs/cgroup:ro
+      - /sys/kernel/debug:/sys/kernel/debug
+      - /lib/modules:/lib/modules:ro
+      - /usr/src:/usr/src:ro
 
 volumes:
   garage_data:
