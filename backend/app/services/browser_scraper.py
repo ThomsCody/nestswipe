@@ -472,6 +472,8 @@ def _extract_photos_from_html(
     # of the same image (e.g. v.seloger.com/s/crop/48x48/.../HASH.jpg vs
     # /s/crop/933x645/.../HASH.jpg) are treated as one image. Jinka proxy URLs
     # all have the same path: identify them by their underlying image URL.
+    # PAP reuses filenames across distinct photo directories, so keep its full
+    # image path when identifying duplicates.
     photo_labels: dict[str, str] = {}
     for url in candidate_urls:
         if not _is_valid_photo(url, source):
@@ -485,7 +487,11 @@ def _extract_photos_from_html(
             else _normalize_photo_url(url)
         )
         base = normalized.split("?")[0]
-        photo_id = jinka_target or engel_id or base.rsplit("/", 1)[-1]
+        photo_id = (
+            base
+            if source == "pap"
+            else jinka_target or engel_id or base.rsplit("/", 1)[-1]
+        )
         if photo_id in seen_base:
             continue
         seen_base.add(photo_id)
