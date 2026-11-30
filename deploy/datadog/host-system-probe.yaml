@@ -1,6 +1,7 @@
+# Bootstrap defaults, written once by setup-host-agent.py. After the first
+# install, Fleet Automation owns system-probe settings (USM, CWS, ...); change
+# them in Fleet, not here.
 system_probe_config:
   enabled: true
 network_config:
-  enabled: true
-service_monitoring_config:
   enabled: true
