@@ -722,7 +722,7 @@ async def _scrape_browser(url: str, source: str) -> ScrapedListing | None:
 async def scrape_listing(
     tracking_url: str, source: str, *, purpose: str = "import"
 ) -> ScrapedListing:
-    """Measure the final outcome once, including retries and browser recovery."""
+    """Measure the final outcome once, after all applicable recovery paths."""
     metric_source = listing_metrics.access_source(source, tracking_url)
     listing_metrics.scrape_attempt(metric_source, purpose)
     try:
@@ -755,6 +755,7 @@ async def _scrape_listing(
     follow redirects, capture the final permanent URL and scrape photos.
     """
     result = ScrapedListing()
+    resolved_target = tracking_url
     fallback_needed = False
     http_status = None
     failure_reason = "empty_page"
@@ -801,8 +802,9 @@ async def _scrape_listing(
                 )
                 # Preserve the resolved destination if a later retry has a transport error.
                 http_status = resp.status_code
-                result.resolved_url = _clean_url(str(resp.url))
-                result.source_id = _extract_source_id(str(resp.url), source)
+                resolved_target = str(resp.url)
+                result.resolved_url = _clean_url(resolved_target)
+                result.source_id = _extract_source_id(resolved_target, source)
                 if _is_access_challenge(resp):
                     fallback_needed = True
                     failure_reason = "anti_bot_challenge"
@@ -823,7 +825,7 @@ async def _scrape_listing(
                 await asyncio.sleep(delay)
 
             # Capture the final URL after all redirects
-            final_url = str(resp.url)
+            final_url = resolved_target
             if final_url and final_url != tracking_url:
                 logger.info("Resolved URL: %s -> %s", tracking_url, final_url)
 
@@ -879,34 +881,33 @@ async def _scrape_listing(
             "Listing request failed: source=%s error_type=%s", source, error_type
         )
 
-    if (
-        source in BROWSER_HOSTS
-        and not result.page_text
-        and (
+    result.unavailable = (
+        not result.page_text and http_status in {404, 410} and not fallback_needed
+    )
+    if source in BROWSER_HOSTS and not result.page_text and not result.unavailable:
+        # Keep the original signed link if a failed redirect ended off-site.
+        fallback_url = (
+            resolved_target
+            if _browser_listing_url(resolved_target, source, tracking=True)
+            else tracking_url
+        )
+        use_web_data = source == "seloger" and allow_paid
+        if (
+            use_web_data
+            and fallback_url != tracking_url
+            and (cached := await web_data_scraper.cached_listing(fallback_url))
+        ):
+            return cached
+        use_browser = (
             fallback_needed
             or http_status in THROTTLE_STATUS_CODES
             or http_status == 200
         )
-    ):
-        if source == "seloger" and allow_paid:
-            cached = await web_data_scraper.cached_listing(
-                result.resolved_url or tracking_url
-            )
-            if cached:
-                return cached
-        recovered = await _scrape_browser(result.resolved_url or tracking_url, source)
-        if recovered:
+        if use_browser and (recovered := await _scrape_browser(fallback_url, source)):
             return recovered
-        if (
-            source == "seloger"
-            and allow_paid
-            and (
-                failure_reason == "anti_bot_challenge"
-                or http_status in THROTTLE_STATUS_CODES
-            )
-        ):
+        if use_web_data:
             recovered = await web_data_scraper.recover_listing(
-                result.resolved_url or tracking_url, cache_url=tracking_url
+                fallback_url, cache_url=tracking_url
             )
             if recovered:
                 return recovered
@@ -927,12 +928,9 @@ async def _scrape_listing(
                     setattr(result, key, value)
 
     if not result.page_text:
-        # Alert only on the final outcome: a challenge recovered by Chromium is
-        # not a failed import. Removed listings are expected and separately logged.
-        unavailable = http_status in {404, 410} and error_type is None
-        result.unavailable = unavailable
-        event = "listing_unavailable" if unavailable else "listing_access_failed"
-        log = logger.warning if unavailable else logger.error
+        # Recovered listings have already returned. Removals are a separate outcome.
+        event = "listing_unavailable" if result.unavailable else "listing_access_failed"
+        log = logger.warning if result.unavailable else logger.error
         log(
             event,
             extra={

@@ -7,7 +7,7 @@ import sqlite3
 import time
 from dataclasses import asdict
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import httpx
 import pytest
@@ -232,6 +232,27 @@ async def test_invalid_results_never_enter_cache(state, api, data, caplog):
     assert "private-api-key" not in caplog.text
 
 
+async def test_provider_failed_envelope_logs_status_without_sensitive_data(
+    state, api, caplog
+):
+    api.data = {
+        "status": "failed",
+        "status_code": 613,
+        "message": "private-api-key tracking=private",
+    }
+    assert await web.recover_listing(TRACKING_URL) is None
+    record = next(
+        r for r in caplog.records if getattr(r, "event", None) == "web_data_failure"
+    )
+    assert record.reason == "provider_failed"
+    assert record.web_data_status_code == 613
+    assert "private-api-key" not in caplog.text
+    assert "tracking=private" not in caplog.text
+    assert state.call_args_list == [call("requests"), call("failure")]
+    assert len(api.calls) == 1
+    assert await web.cached_listing(TRACKING_URL) is None
+
+
 @pytest.mark.parametrize("status", [302, 401, 429, 500])
 async def test_api_errors_are_not_retried_or_followed(state, api, status, caplog):
     api.http_status = status
@@ -272,7 +293,7 @@ async def test_transport_failure_does_not_leak_secrets(state, api, caplog):
         (False, "email", False, False),
     ],
 )
-async def test_paid_fallback_only_after_block_and_failed_browser(
+async def test_paid_fallback_after_http_and_browser_fail(
     monkeypatch,
     blocked,
     purpose,
@@ -307,16 +328,81 @@ async def test_paid_fallback_only_after_block_and_failed_browser(
         web.cached_listing.assert_not_awaited()
 
 
-@pytest.mark.parametrize("status", [404, 410, 500])
-async def test_ordinary_http_errors_never_spend(monkeypatch, status):
+@pytest.mark.parametrize("status", [404, 410])
+async def test_removed_listings_never_use_paid_recovery(monkeypatch, status):
     normal = session(response(), response(status, ""))
     monkeypatch.setattr(scraper, "_throttle", AsyncMock())
     monkeypatch.setattr(web, "cached_listing", AsyncMock(return_value=None))
     paid = AsyncMock()
     monkeypatch.setattr(web, "recover_listing", paid)
     with patch.object(scraper, "AsyncSession", return_value=normal):
-        await scraper.scrape_listing(URL, "seloger")
+        result = await scraper.scrape_listing(URL, "seloger", purpose="email")
     paid.assert_not_awaited()
+    assert result.unavailable
+
+
+@pytest.mark.parametrize(
+    "primary,fallback_url",
+    [
+        (ConnectionError(), TRACKING_URL),
+        (response(500, ""), URL),
+        (response(200, ""), URL),
+        (response(500, "", url="https://elsewhere.example/"), TRACKING_URL),
+    ],
+)
+@pytest.mark.parametrize("api_succeeds", [True, False])
+async def test_email_monitor_waits_for_paid_fallback(
+    monkeypatch, caplog, primary, fallback_url, api_succeeds
+):
+    monkeypatch.setattr(scraper, "_throttle", AsyncMock())
+    monkeypatch.setattr(scraper, "_scrape_browser", AsyncMock(return_value=None))
+    monkeypatch.setattr(web, "cached_listing", AsyncMock(return_value=None))
+    recovered = scraper.ScrapedListing(resolved_url=URL, page_text="Recovered page")
+    emit = MagicMock()
+    monkeypatch.setattr(scraper.listing_metrics, "_emit", emit)
+    failed = int(not api_succeeds)
+
+    async def recover(*args, **kwargs):
+        assert emit.call_args_list == [
+            call(
+                "nestswipe.listing_access.attempts",
+                1,
+                source="seloger",
+                purpose="email",
+            )
+        ]
+        assert not any(
+            getattr(record, "event", None) == "listing_access_failed"
+            for record in caplog.records
+        )
+        return recovered if api_succeeds else None
+
+    paid = AsyncMock(side_effect=recover)
+    monkeypatch.setattr(web, "recover_listing", paid)
+    with patch.object(
+        scraper, "AsyncSession", return_value=session(response(), primary)
+    ):
+        result = await scraper.scrape_listing(TRACKING_URL, "seloger", purpose="email")
+    paid.assert_awaited_once_with(fallback_url, cache_url=TRACKING_URL)
+    assert bool(result.page_text) == api_succeeds
+    assert (
+        emit.call_args_list.count(
+            call(
+                "nestswipe.listing_access.failure",
+                failed,
+                source="seloger",
+                purpose="email",
+            )
+        )
+        == 1
+    )
+    assert (
+        sum(
+            getattr(record, "event", None) == "listing_access_failed"
+            for record in caplog.records
+        )
+        == failed
+    )
 
 
 async def test_cached_result_avoids_all_network_requests(monkeypatch):

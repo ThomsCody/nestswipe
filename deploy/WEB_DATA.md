@@ -1,16 +1,18 @@
 # SeLoger recovery with Decodo Web Data API
 
-When SeLoger or Belles Demeures returns an access challenge or HTTP 403/429,
-Nestswipe tries its existing browser. If that fails, an optional Web Data API
-request recovers the page. Other sources, transport errors, ordinary server
-errors and removed listings do not trigger paid recovery. Health probes never
-read the paid cache or call this API.
+If Nestswipe cannot get usable listing text from SeLoger or Belles Demeures
+through HTTP or the applicable browser fallback, it tries the Web Data API
+once when configured. This covers access challenges, transport and server
+errors, and empty pages. Removed listings (HTTP 404/410) and other sources
+skip paid recovery. Health probes never read the paid cache or call this API.
 
 The initial API request uses the same simple `{"url": "..."}` payload validated
 against a blocked listing. It does not request JavaScript rendering or download
 assets. Returned HTML goes through the existing text, photo and contact parsers;
 the canonical listing URL must match the requested listing identity. API errors,
 challenge pages and invalid responses are never cached as successful listings.
+The API can return HTTP 200 with a failed job and no page. Nestswipe records
+the failure and numeric status code to distinguish it from an invalid response.
 
 ## Credentials and deployment
 

@@ -114,7 +114,18 @@ async def cached_listing(url: str) -> "ScrapedListing | None":
     return None
 
 
-def _parse(data: dict, target: str) -> "ScrapedListing":
+class _ResponseError(ValueError):
+    def __init__(self, reason: str, status_code: object = None):
+        super().__init__(reason)
+        self.reason = reason
+        self.status_code = (
+            status_code
+            if isinstance(status_code, int) and 100 <= status_code <= 999
+            else None
+        )
+
+
+def _parse(data: object, target: str) -> "ScrapedListing":
     from app.services.browser_scraper import (
         ScrapedListing,
         _browser_listing_url,
@@ -126,17 +137,29 @@ def _parse(data: dict, target: str) -> "ScrapedListing":
     )
     from app.services.listing_contact import extract_contact
 
-    results = data["results"]
-    if not isinstance(results, list) or len(results) != 1:
-        raise ValueError("Unexpected API results")
-    item = results[0]
-    html = item["content"]
+    if not isinstance(data, dict):
+        raise _ResponseError("invalid_response")
+    # Decodo can return HTTP 200 for an unsuccessful scrape with no results.
+    if data.get("status") == "failed":
+        raise _ResponseError("provider_failed", data.get("status_code"))
+    results = data.get("results")
     if (
-        item["status_code"] != 200
-        or not isinstance(html, str)
-        or _is_challenge_html(html)
+        not isinstance(results, list)
+        or len(results) != 1
+        or not isinstance(results[0], dict)
     ):
-        raise ValueError("Listing remained blocked")
+        raise _ResponseError("invalid_response")
+    item = results[0]
+    status_code = item.get("status_code")
+    if not isinstance(status_code, int) or not 100 <= status_code <= 599:
+        raise _ResponseError("invalid_response")
+    if status_code != 200:
+        raise _ResponseError("target_http_error", status_code)
+    html = item.get("content")
+    if not isinstance(html, str):
+        raise _ResponseError("invalid_response")
+    if _is_challenge_html(html):
+        raise _ResponseError("target_challenge")
     soup = BeautifulSoup(html, "html.parser")
     canonical = soup.find("link", rel="canonical")
     final_url = canonical.get("href", "") if canonical else ""
@@ -167,11 +190,19 @@ def _parse(data: dict, target: str) -> "ScrapedListing":
 def _failed(event: str, exc: Exception):
     listing_metrics.web_data_event(event)
     # HTTP exceptions can contain credentials or a signed tracking URL.
+    details = {"event": "web_data_" + event, "listing_source": "seloger"}
+    if isinstance(exc, _ResponseError):
+        details["reason"] = exc.reason
+        if exc.status_code is not None:
+            details["web_data_status_code"] = exc.status_code
+    elif isinstance(exc, httpx.HTTPStatusError):
+        details["reason"] = "api_http_error"
+        details["web_data_status_code"] = exc.response.status_code
     logger.warning(
         "Web Data recovery failed: event=%s error_type=%s",
         event,
         type(exc).__name__,
-        extra={"event": "web_data_" + event, "listing_source": "seloger"},
+        extra=details,
     )
 
 
