@@ -77,7 +77,7 @@ async def test_recovers_and_caches_parsed_listing_across_workers(
     assert asdict(second) == asdict(first)
     assert len(api.calls) == 1
     assert api.calls[0].url == web.API_URL
-    assert json.loads(api.calls[0].content) == {"url": URL}
+    assert json.loads(api.calls[0].content) == {"url": URL, "headless": "html"}
     assert api.calls[0].headers["Authorization"] == "Bearer private-api-key"
     assert api.options == [
         {"timeout": 60, "trust_env": False, "follow_redirects": False}
@@ -117,7 +117,18 @@ async def test_tracking_cache_also_covers_canonical_listing(state, api):
     assert (await web.recover_listing(TRACKING_URL)).page_text
     assert (await web.cached_listing(URL)).page_text
     assert len(api.calls) == 1
-    assert json.loads(api.calls[0].content) == {"url": TRACKING_URL}
+    assert json.loads(api.calls[0].content) == {
+        "url": TRACKING_URL,
+        "headless": "html",
+    }
+
+
+async def test_belles_demeures_keeps_existing_request_mode(state, api):
+    url = "https://www.bellesdemeures.com/annonces/achat/paris/123456789.htm"
+    api.data = {"results": [{"status_code": 200, "content": listing_page(url)}]}
+    assert (await web.recover_listing(url)).resolved_url == url
+    assert len(api.calls) == 1
+    assert json.loads(api.calls[0].content) == {"url": url}
 
 
 async def test_resolved_tracking_link_keeps_original_alias(state, api):

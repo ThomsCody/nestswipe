@@ -6,11 +6,12 @@ once when configured. This covers access challenges, transport and server
 errors, and empty pages. Removed listings (HTTP 404/410) and other sources
 skip paid recovery. Health probes never read the paid cache or call this API.
 
-The initial API request uses the same simple `{"url": "..."}` payload validated
-against a blocked listing. It does not request JavaScript rendering or download
-assets. Returned HTML goes through the existing text, photo and contact parsers;
-the canonical listing URL must match the requested listing identity. API errors,
-challenge pages and invalid responses are never cached as successful listings.
+The one SeLoger API request includes `"headless": "html"` so Decodo runs
+JavaScript before returning the HTML. Direct Belles Demeures requests still
+send only the URL. Returned HTML goes through the existing text, photo and
+contact parsers. The canonical listing URL must match the requested listing
+identity. API errors, challenge pages and invalid responses are never cached
+as successful listings.
 The API can return HTTP 200 with a failed job and no page. Nestswipe records
 the failure and numeric status code to distinguish it from an invalid response.
 
@@ -47,9 +48,9 @@ Different unresolved tracking links cannot be identified as the same listing
 until one resolves.
 
 The cache survives backend restarts and deployments. Cache errors do not block
-API recovery. The validated payload uses Decodo's default premium proxy pool,
-without JavaScript rendering. Decodo can perform its own internal retries.
-Provider pricing and account billing remain authoritative; see
+API recovery. Requests use Decodo's default premium proxy pool. Rendering adds
+to the cost of a successful request. Decodo can perform its own internal retries.
+Provider pricing and account billing are documented in
 [Decodo's billing documentation](https://help.decodo.com/docs/web-data-api-billing).
 
 ## Metrics
@@ -59,6 +60,8 @@ The backend emits `nestswipe.web_data.requests`, `.success`, `.failure`,
 tagged `listing_source:seloger`. `.requests` counts application API calls, not
 the provider's internal requests or billed units. Existing listing access
 metrics still report the final outcome after every fallback.
+The `web_data_recovered` log includes whether the successful request used
+JavaScript rendering.
 
 ### Provider-reported usage
 

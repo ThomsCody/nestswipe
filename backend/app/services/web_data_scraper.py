@@ -212,6 +212,9 @@ async def recover_listing(
     key = settings.decodo_web_data_api_key.get_secret_value().strip()
     if not key or not (target := _target(url)):
         return None
+    payload = {"url": target}
+    if listing_metrics.access_source("seloger", target) == "seloger":
+        payload["headless"] = "html"
     # Coalesce concurrent callers within a worker. Cache errors do not prevent
     # recovery, and failed attempts do not suppress subsequent calls.
     async with _lock:
@@ -219,8 +222,8 @@ async def recover_listing(
             return cached
         listing_metrics.web_data_event("requests")
         try:
-            # No client retries, browser rendering, asset downloads or redirect
-            # following. Bearer credentials only go to the fixed HTTPS endpoint.
+            # One API call, with no client retries or redirect following.
+            # Bearer credentials only go to the fixed HTTPS endpoint.
             async with (
                 asyncio.timeout(65),
                 httpx.AsyncClient(
@@ -230,7 +233,7 @@ async def recover_listing(
                     "POST",
                     API_URL,
                     headers={"Authorization": f"Bearer {key}"},
-                    json={"url": target},
+                    json=payload,
                 ) as response,
             ):
                 response.raise_for_status()
@@ -251,6 +254,16 @@ async def recover_listing(
             _failed("failure", exc)
             return None
         listing_metrics.web_data_event("success")
+        logger.info(
+            "Web Data recovered listing",
+            extra={
+                "event": "web_data_recovered",
+                "listing_source": listing_metrics.access_source(
+                    "seloger", result.resolved_url or target
+                ),
+                "web_data_rendered": "headless" in payload,
+            },
+        )
         try:
             alias = _target(cache_url or "") or target
             await asyncio.to_thread(_state, "save", _key(alias), asdict(result))
