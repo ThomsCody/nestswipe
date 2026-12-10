@@ -19,6 +19,18 @@ Run `python3 deploy/garage/provision.py --directory deploy/secrets`, start Garag
 with Compose, then run `deploy/garage/init.py` with the actual container name and
 secrets directory. Existing credentials are reused, never rotated by deployment.
 
+## Logs
+
+Both Compose configurations set `GARAGE_LOG_FORMAT=json` and `NO_COLOR=1`.
+Garage emits one JSON object per line with top-level `timestamp`, `level`,
+`message` and `target` attributes, without terminal colour codes. Datadog's
+Docker Autodiscovery label sets `source:garage` and preserves `service:garage`.
+The default JSON preprocessing reads the timestamp, severity and message;
+`target` retains the Rust module name. No custom text parser is required.
+
+These settings take effect when the Garage container is recreated. Previously
+ingested logs retain their original formatting.
+
 ## Recovery and historical migration
 
 The completed MinIO migration's reports remain in `PRODUCTION.md` and
