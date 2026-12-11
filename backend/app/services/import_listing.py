@@ -1,21 +1,30 @@
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+from hashlib import sha256
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from app.models.interaction import Favorite, FavoriteStatus
 from app.models.listing import Listing, ListingPhoto, PriceHistory
-from app.models.user import User
+from app.models.user import Household, User
 from app.services.browser_scraper import (
     MAX_PHOTOS_PER_LISTING,
     detect_source_from_url,
     scrape_listing,
 )
 from app.services.duplicate_detector import compute_fingerprint, find_duplicate
-from app.services.llm_extractor import extract_listing_from_page
 from app.services.listing_urls import reusable_listing_url
+from app.services.llm_extractor import ExtractedListing, extract_listing_from_page
+from app.services.pdf_listing import (
+    InvalidListingPdf,
+    PdfExtractionError,
+    extract_listing_from_pdf,
+    read_listing_pdf,
+)
 from app.services.photo_classifier import classify_photos
 from app.services.photo_cleanup import PLACEHOLDER_S3_KEY
 from app.services.photo_storage import (
@@ -44,19 +53,10 @@ class ImportResult:
     already_favorited: bool
 
 
-async def import_listing_from_url(
-    url: str, user: User, db: AsyncSession
-) -> ImportResult:
-    """Import a listing from a URL directly into the user's favorites."""
+PhotoData = tuple[bytes, str | None, str | None]
 
-    # 1. Detect source
-    source = detect_source_from_url(url)
-    if not source:
-        raise ImportError(
-            "Unsupported domain. Supported: seloger, pap, leboncoin, consultantsimmobilier, barnes, junot, jinka, engelvoelkers."
-        )
 
-    # 2. Resolve API key: user's own, otherwise any household member's
+async def _import_api_key(user: User, db: AsyncSession) -> str:
     api_key = user.openai_api_key
     if not api_key:
         result = await db.execute(
@@ -79,7 +79,22 @@ async def import_listing_from_url(
             "No OpenAI API key available. You or a household member must set one in Settings."
         )
 
-    # 3. Scrape
+    return api_key
+
+
+async def import_listing_from_url(
+    url: str, user: User, db: AsyncSession
+) -> ImportResult:
+    """Import a listing from a URL directly into the user's favorites."""
+
+    source = detect_source_from_url(url)
+    if not source:
+        raise ImportError(
+            "Unsupported domain. Supported: seloger, pap, leboncoin, consultantsimmobilier, barnes, junot, jinka, engelvoelkers."
+        )
+
+    api_key = await _import_api_key(user, db)
+
     scraped = await scrape_listing(url, source)
     if not scraped.page_text:
         raise ImportError(
@@ -87,8 +102,7 @@ async def import_listing_from_url(
             status_code=502,
         )
 
-    # 4. LLM extraction
-    extracted, llm_inp, llm_out = await extract_listing_from_page(
+    extracted, _, _ = await extract_listing_from_page(
         api_key, scraped.page_text, source
     )
     if not extracted or not extracted.title:
@@ -103,11 +117,6 @@ async def import_listing_from_url(
     if scraped.source_id:
         extracted.source_id = scraped.source_id
 
-    # Compute price_per_sqm
-    price_per_sqm = None
-    if extracted.price and extracted.sqm and extracted.sqm > 0:
-        price_per_sqm = round(extracted.price / extracted.sqm, 2)
-
     fingerprint = compute_fingerprint(
         source,
         extracted.city,
@@ -117,24 +126,19 @@ async def import_listing_from_url(
         extracted.price,
     )
 
-    # 5. Download + classify photos (optional — manual imports proceed without photos)
+    # Manual imports can proceed without photos.
     photo_data: list[tuple[bytes, str | None, str]] = []
-    photo_phashes: list[str] = []
     photo_urls = scraped.photo_urls or []
     for photo_url in photo_urls[:MAX_PHOTOS_PER_LISTING]:
         img_bytes = await download_photo(photo_url)
         if img_bytes:
             phash = compute_phash(img_bytes)
             photo_data.append((img_bytes, phash, photo_url))
-            if phash:
-                photo_phashes.append(phash)
 
-    photo_inp = photo_out = 0
     if photo_data:
-        photo_data, photo_inp, photo_out = await classify_photos(api_key, photo_data)
-        photo_phashes = [phash for _, phash, _ in photo_data if phash]
+        photo_data, _, _ = await classify_photos(api_key, photo_data)
+    photo_phashes = [phash for _, phash, _ in photo_data if phash]
 
-    # 6. Check for duplicates
     existing = await find_duplicate(
         db,
         user.id,
@@ -145,7 +149,98 @@ async def import_listing_from_url(
         photo_phashes,
     )
 
-    now = datetime.now(timezone.utc)
+    return await _save_import(
+        user, db, source, extracted, fingerprint, photo_data, existing
+    )
+
+
+async def _find_pdf_import(
+    db: AsyncSession, household_id: int, source_id: str
+) -> Listing | None:
+    return await db.scalar(
+        select(Listing)
+        .where(
+            Listing.household_id == household_id,
+            Listing.source == "pdf",
+            Listing.source_id == source_id,
+        )
+        .limit(1)
+    )
+
+
+async def import_listing_from_pdf(
+    data: bytes, user: User, db: AsyncSession
+) -> ImportResult:
+    source_id = sha256(data).hexdigest()
+    household_id = user.household_id
+    prepared = None
+    if await _find_pdf_import(db, household_id, source_id) is None:
+        api_key = await _import_api_key(user, db)
+        try:
+            pdf = await run_in_threadpool(read_listing_pdf, data)
+        except InvalidListingPdf as exc:
+            raise ImportError(str(exc), status_code=422) from exc
+        try:
+            extracted = await extract_listing_from_pdf(api_key, pdf)
+        except PdfExtractionError as exc:
+            raise ImportError(
+                "Could not read listing details with OpenAI. Please try again.",
+                status_code=502,
+            ) from exc
+
+        if not extracted.is_listing or not extracted.title:
+            raise ImportError(
+                "The PDF must contain a single residential listing for sale.",
+                status_code=422,
+            )
+        extracted.source_id = source_id
+        # PDF imports have no verified listing URL.
+        extracted.external_url = None
+        photo_numbers = set(extracted.keep_photo_numbers)
+        photos = [
+            (photo, compute_phash(photo), None)
+            for number, photo in enumerate(pdf.photos, start=1)
+            if number in photo_numbers
+        ]
+        prepared = (extracted, photos)
+
+    # Serialize the duplicate check and write across imports in this household.
+    await db.execute(
+        select(Household.id).where(Household.id == household_id).with_for_update()
+    )
+    existing = await _find_pdf_import(db, household_id, source_id)
+    if existing:
+        favorite, already_favorited = await _get_or_create_favorite(
+            db, existing, household_id
+        )
+        await db.commit()
+        await db.refresh(favorite)
+        return ImportResult(
+            favorite, existing, created=False, already_favorited=already_favorited
+        )
+
+    if prepared is None:
+        raise ImportError(
+            "The previous import was removed. Please try again.", status_code=409
+        )
+    extracted, photos = prepared
+    return await _save_import(user, db, "pdf", extracted, None, photos)
+
+
+async def _save_import(
+    user: User,
+    db: AsyncSession,
+    source: str,
+    extracted: ExtractedListing,
+    fingerprint: str | None,
+    photo_data: Sequence[PhotoData],
+    existing: Listing | None = None,
+) -> ImportResult:
+    price_per_sqm = None
+    if extracted.price and extracted.sqm and extracted.sqm > 0:
+        price_per_sqm = round(extracted.price / extracted.sqm, 2)
+
+    now = datetime.now(UTC)
     created = False
 
     if existing:
@@ -209,64 +304,62 @@ async def import_listing_from_url(
         if extracted.price:
             db.add(PriceHistory(listing_id=listing.id, price=extracted.price))
 
-        logger.info("Created new listing %d: %s", listing.id, listing.title)
+        logger.info("Created new listing %d from %s", listing.id, source)
 
     # Replace the gallery only once fresh photos have downloaded and passed classification.
     replaced_keys: set[str] = set()
-    if photo_data:
-        stored_photos = list(
-            (
-                await db.scalars(
-                    select(ListingPhoto).where(ListingPhoto.listing_id == listing.id)
-                )
-            ).all()
-        )
-        storage = get_storage()
-        ensure_storage(storage)
-        for i, (img_bytes, phash, original_url) in enumerate(photo_data):
-            s3_key = upload_photo(storage, img_bytes)
-            db.add(
-                ListingPhoto(
-                    listing_id=listing.id,
-                    s3_key=s3_key,
-                    original_url=original_url,
-                    phash=phash,
-                    position=i,
-                )
+    uploaded_keys: list[str] = []
+    try:
+        if photo_data:
+            stored_photos = list(
+                (
+                    await db.scalars(
+                        select(ListingPhoto).where(
+                            ListingPhoto.listing_id == listing.id
+                        )
+                    )
+                ).all()
             )
-        for photo in stored_photos:
-            await db.delete(photo)
-        logger.info(
-            "Stored %d photos for imported listing %d", len(photo_data), listing.id
-        )
-        replaced_keys = {
-            photo.s3_key
-            for photo in stored_photos
-            if photo.s3_key != PLACEHOLDER_S3_KEY
-        }
+            storage = get_storage()
+            ensure_storage(storage)
+            for i, (img_bytes, phash, original_url) in enumerate(photo_data):
+                s3_key = upload_photo(storage, img_bytes)
+                uploaded_keys.append(s3_key)
+                db.add(
+                    ListingPhoto(
+                        listing_id=listing.id,
+                        s3_key=s3_key,
+                        original_url=original_url,
+                        phash=phash,
+                        position=i,
+                    )
+                )
+            for photo in stored_photos:
+                await db.delete(photo)
+            logger.info(
+                "Stored %d photos for imported listing %d", len(photo_data), listing.id
+            )
+            replaced_keys = {
+                photo.s3_key
+                for photo in stored_photos
+                if photo.s3_key != PLACEHOLDER_S3_KEY
+            }
 
-    # 7. Create favorite if not already favorited
-    already_favorited = False
-    fav_result = await db.execute(
-        select(Favorite).where(
-            Favorite.household_id == user.household_id,
-            Favorite.listing_id == listing.id,
+        favorite, already_favorited = await _get_or_create_favorite(
+            db, listing, user.household_id
         )
-    )
-    favorite = fav_result.scalar_one_or_none()
+        if already_favorited:
+            favorite.status = FavoriteStatus.to_contact
 
-    if favorite:
-        already_favorited = True
-        favorite.status = FavoriteStatus.to_contact
-    else:
-        favorite = Favorite(
-            household_id=user.household_id,
-            listing_id=listing.id,
-            seller_name=listing.agency_name or listing.agent_name,
-            seller_phone=listing.contact_phone,
-            seller_is_agency=bool(listing.agency_name),
-        )
-        db.add(favorite)
+        await db.flush()
+    except Exception:
+        # No database commit has happened, so these new objects are unreferenced.
+        for key in uploaded_keys:
+            try:
+                storage.delete(key)
+            except Exception:
+                logger.exception("Failed to remove photo after aborted import: %s", key)
+        raise
 
     await db.commit()
     await db.refresh(favorite)
@@ -289,3 +382,28 @@ async def import_listing_from_url(
         created=created,
         already_favorited=already_favorited,
     )
+
+
+async def _get_or_create_favorite(
+    db: AsyncSession, listing: Listing, household_id: int
+) -> tuple[Favorite, bool]:
+    fav_result = await db.execute(
+        select(Favorite).where(
+            Favorite.household_id == household_id,
+            Favorite.listing_id == listing.id,
+        )
+    )
+    favorite = fav_result.scalar_one_or_none()
+
+    if favorite:
+        return favorite, True
+
+    favorite = Favorite(
+        household_id=household_id,
+        listing_id=listing.id,
+        seller_name=listing.agency_name or listing.agent_name,
+        seller_phone=listing.contact_phone,
+        seller_is_agency=bool(listing.agency_name),
+    )
+    db.add(favorite)
+    return favorite, False

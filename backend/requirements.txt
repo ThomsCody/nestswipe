@@ -17,6 +17,7 @@ openai==1.58.1
 beautifulsoup4==4.12.3
 imagehash==4.3.2
 Pillow==13.0.0
+pypdfium2==5.13.0
 google-auth==2.37.0
 google-auth-oauthlib==1.2.1
 google-api-python-client==2.159.0

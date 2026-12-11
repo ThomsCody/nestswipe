@@ -72,8 +72,12 @@ class ImportUrlRequest(BaseModel):
     url: str
 
 
-class ImportUrlResponse(BaseModel):
+class ImportResponse(BaseModel):
     favorite_id: int
     listing: ListingResponse
     created: bool
     already_favorited: bool
+
+
+class ImportUrlResponse(ImportResponse):
+    pass

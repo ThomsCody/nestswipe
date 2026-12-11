@@ -4,7 +4,7 @@ import client from "@/api/client";
 import KanbanBoard from "@/components/board/KanbanBoard";
 import OwnerFilter from "@/components/board/OwnerFilter";
 import ErrorBox from "@/components/ErrorBox";
-import ImportUrlButton from "@/components/ImportUrlButton";
+import ImportListingButton from "@/components/ImportListingButton";
 import type { FavoriteItem } from "@/components/board/KanbanCard";
 
 interface FavoritesData {
@@ -141,7 +141,7 @@ export default function Favorites() {
       <div>
         <div className="flex flex-wrap items-center gap-3 mb-4">
           <h2 className="text-xl font-semibold text-gray-900">Favorites</h2>
-          <ImportUrlButton />
+          <ImportListingButton />
         </div>
         <p className="text-gray-500">No favorites yet. Swipe right on listings you like!</p>
       </div>
@@ -154,7 +154,7 @@ export default function Favorites() {
         <h2 className="text-xl font-semibold text-gray-900">
           Favorites ({data?.total ?? 0})
         </h2>
-        <ImportUrlButton />
+        <ImportListingButton />
       </div>
       {household && (
         <div className="mb-4">

@@ -1,4 +1,6 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -8,8 +10,8 @@ from app.database import get_db
 from app.models.interaction import Favorite, SwipeAction, SwipeDirection
 from app.models.listing import Listing, ListingPhoto
 from app.models.user import User
-from app.services.email_processing_state import get_polling_state
 from app.schemas.listing import (
+    ImportResponse,
     ImportUrlRequest,
     ImportUrlResponse,
     ListingResponse,
@@ -18,8 +20,14 @@ from app.schemas.listing import (
     QueueResponse,
     SwipeRequest,
 )
+from app.services.email_processing_state import get_polling_state
 from app.services.import_listing import ImportError as ImportListingError
-from app.services.import_listing import import_listing_from_url
+from app.services.import_listing import (
+    ImportResult,
+    import_listing_from_pdf,
+    import_listing_from_url,
+)
+from app.services.pdf_listing import MAX_PDF_BYTES
 
 router = APIRouter()
 
@@ -123,6 +131,47 @@ async def import_url(
     except ImportListingError as e:
         raise HTTPException(status_code=e.status_code, detail=e.message)
 
+    return await _import_response(result, db)
+
+
+@router.post(
+    "/import-pdf",
+    response_model=ImportResponse,
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "application/pdf": {"schema": {"type": "string", "format": "binary"}}
+            },
+        },
+    },
+)
+async def import_pdf(
+    request: Request,
+    user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    if (
+        request.headers.get("content-type", "").split(";", 1)[0].strip().lower()
+        != "application/pdf"
+    ):
+        raise HTTPException(status_code=415, detail="Select a PDF file.")
+
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > MAX_PDF_BYTES:
+            raise HTTPException(
+                status_code=413, detail="The PDF must be at most 10 MB."
+            )
+        data.extend(chunk)
+    try:
+        result = await import_listing_from_pdf(bytes(data), user, db)
+    except ImportListingError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+    return await _import_response(result, db)
+
+
+async def _import_response(result: ImportResult, db: AsyncSession) -> ImportResponse:
     # Re-fetch with eager loading to avoid lazy-load in async context
     listing_result = await db.execute(
         select(Listing)
@@ -134,7 +183,7 @@ async def import_url(
     photos = sorted(listing.photos, key=lambda p: p.position)
     price_history = sorted(listing.price_history, key=lambda ph: ph.observed_at)
 
-    return ImportUrlResponse(
+    return ImportResponse(
         favorite_id=result.favorite.id,
         listing=ListingResponse(
             id=listing.id,
