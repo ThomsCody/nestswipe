@@ -1,5 +1,7 @@
 import hashlib
 import math
+from collections import defaultdict
+from collections.abc import Iterable
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -7,7 +9,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.listing import Listing, ListingPhoto
 
 
-def compute_fingerprint(source: str, city: str | None, district: str | None, sqm: float | None, bedrooms: int | None, price: float | None) -> str:
+def compute_fingerprint(
+    source: str,
+    city: str | None,
+    district: str | None,
+    sqm: float | None,
+    bedrooms: int | None,
+    price: float | None,
+) -> str:
     # Bucket price to nearest 5000 to handle minor price differences
     bucketed_price = str(int(math.floor(price / 5000) * 5000)) if price else "none"
     raw = f"{source}|{city or ''}|{district or ''}|{sqm or ''}|{bedrooms or ''}|{bucketed_price}"
@@ -19,7 +28,7 @@ def hamming_distance(hash1: str, hash2: str) -> int:
         return 64
     val1 = int(hash1, 16)
     val2 = int(hash2, 16)
-    return bin(val1 ^ val2).count("1")
+    return (val1 ^ val2).bit_count()
 
 
 async def find_duplicate(
@@ -70,9 +79,7 @@ async def find_duplicate(
 
     # 4. Photo phash match — need 3+ photos with hamming distance ≤ 5
     if len(photo_phashes) >= 3:
-        result = await db.execute(
-            select(Listing).where(Listing.user_id == user_id)
-        )
+        result = await db.execute(select(Listing).where(Listing.user_id == user_id))
         candidates = result.scalars().all()
         for candidate in candidates:
             photos_result = await db.execute(
@@ -167,3 +174,40 @@ async def find_listing_in_household(
                 return candidate
 
     return None
+
+
+async def find_unique_photo_match_in_household(
+    db: AsyncSession, household_id: int, photo_phashes: Iterable[str]
+) -> Listing | None:
+    """Find a single household listing with at least three matching gallery photos."""
+    incoming = set(photo_phashes)
+    if len(incoming) < 3:
+        return None
+
+    rows = await db.execute(
+        select(ListingPhoto.listing_id, ListingPhoto.phash)
+        .join(Listing, Listing.id == ListingPhoto.listing_id)
+        .where(Listing.household_id == household_id, ListingPhoto.phash.is_not(None))
+    )
+    galleries: dict[int, set[str]] = defaultdict(set)
+    for listing_id, phash in rows:
+        galleries[listing_id].add(phash)
+
+    matched_id = None
+    for listing_id, gallery in galleries.items():
+        if len(gallery) < 3:
+            continue
+        matched_photos = set()
+        for incoming_hash in incoming:
+            distance, closest = min(
+                (hamming_distance(incoming_hash, saved_hash), saved_hash)
+                for saved_hash in gallery
+            )
+            if distance <= 5:
+                matched_photos.add(closest)
+        if len(matched_photos) >= 3:
+            if matched_id is not None:
+                return None
+            matched_id = listing_id
+
+    return await db.get(Listing, matched_id) if matched_id is not None else None

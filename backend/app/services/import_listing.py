@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from hashlib import sha256
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
@@ -16,7 +16,11 @@ from app.services.browser_scraper import (
     detect_source_from_url,
     scrape_listing,
 )
-from app.services.duplicate_detector import compute_fingerprint, find_duplicate
+from app.services.duplicate_detector import (
+    compute_fingerprint,
+    find_duplicate,
+    find_unique_photo_match_in_household,
+)
 from app.services.listing_urls import reusable_listing_url
 from app.services.llm_extractor import ExtractedListing, extract_listing_from_page
 from app.services.pdf_listing import (
@@ -155,17 +159,54 @@ async def import_listing_from_url(
 
 
 async def _find_pdf_import(
-    db: AsyncSession, household_id: int, source_id: str
+    db: AsyncSession, household_id: int, file_sha256: str
 ) -> Listing | None:
+    attached = await db.scalar(
+        select(Listing)
+        .join(ListingBrochure, ListingBrochure.listing_id == Listing.id)
+        .where(
+            Listing.household_id == household_id,
+            ListingBrochure.file_sha256 == file_sha256,
+        )
+        .order_by(Listing.id)
+        .limit(1)
+    )
+    if attached is not None:
+        return attached
+
+    # PDF imports predating brochure hashes recorded the digest as their source ID.
     return await db.scalar(
         select(Listing)
         .where(
             Listing.household_id == household_id,
             Listing.source == "pdf",
-            Listing.source_id == source_id,
+            Listing.source_id == file_sha256,
         )
+        .order_by(Listing.id)
         .limit(1)
     )
+
+
+async def _attach_brochure(
+    db: AsyncSession, listing_id: int, data: bytes, file_sha256: str
+) -> None:
+    row = (
+        await db.execute(
+            select(ListingBrochure.file_sha256).where(
+                ListingBrochure.listing_id == listing_id
+            )
+        )
+    ).one_or_none()
+    if row is None:
+        db.add(
+            ListingBrochure(listing_id=listing_id, data=data, file_sha256=file_sha256)
+        )
+    elif row.file_sha256 != file_sha256:
+        await db.execute(
+            update(ListingBrochure)
+            .where(ListingBrochure.listing_id == listing_id)
+            .values(data=data, file_sha256=file_sha256)
+        )
 
 
 async def import_listing_from_pdf(
@@ -209,14 +250,13 @@ async def import_listing_from_pdf(
         select(Household.id).where(Household.id == household_id).with_for_update()
     )
     existing = await _find_pdf_import(db, household_id, source_id)
-    if existing:
-        brochure_id = await db.scalar(
-            select(ListingBrochure.listing_id).where(
-                ListingBrochure.listing_id == existing.id
-            )
+    if existing is None and prepared is not None:
+        _, photos = prepared
+        existing = await find_unique_photo_match_in_household(
+            db, household_id, (phash for _, phash, _ in photos if phash)
         )
-        if brochure_id is None:
-            db.add(ListingBrochure(listing_id=existing.id, data=data))
+    if existing is not None:
+        await _attach_brochure(db, existing.id, data, source_id)
         favorite, already_favorited = await _get_or_create_favorite(
             db, existing, household_id
         )
@@ -316,7 +356,11 @@ async def _save_import(
         logger.info("Created new listing %d from %s", listing.id, source)
 
     if brochure is not None:
-        db.add(ListingBrochure(listing_id=listing.id, data=brochure))
+        db.add(
+            ListingBrochure(
+                listing_id=listing.id, data=brochure, file_sha256=extracted.source_id
+            )
+        )
 
     # Replace the gallery only once fresh photos have downloaded and passed classification.
     replaced_keys: set[str] = set()

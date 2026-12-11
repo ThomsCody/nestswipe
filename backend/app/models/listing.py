@@ -62,6 +62,7 @@ class ListingBrochure(Base):
         ForeignKey("listings.id", ondelete="CASCADE"), primary_key=True
     )
     data: Mapped[bytes] = mapped_column(LargeBinary)
+    file_sha256: Mapped[str | None] = mapped_column(String(64), index=True)
 
 
 class ListingPhoto(Base):

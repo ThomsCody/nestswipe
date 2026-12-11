@@ -6,9 +6,9 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from app.api.auth import create_access_token
 from app.models.interaction import Favorite, FavoriteStatus
-from app.models.listing import Listing
+from app.models.listing import Listing, ListingPhoto
 from app.models.user import Household, User
-from app.services.pdf_listing import PdfListing, read_listing_pdf
+from app.services.pdf_listing import ListingPdf, PdfListing, read_listing_pdf
 from PIL import Image, ImageDraw
 from sqlalchemy import select
 
@@ -240,3 +240,118 @@ def test_pdf_page_limit_applies_before_rendering(monkeypatch, brochure):
     monkeypatch.setattr("app.services.pdf_listing.MAX_PDF_PAGES", 0)
     with pytest.raises(InvalidListingPdf, match="at most"):
         read_listing_pdf(brochure)
+
+
+@pytest.mark.parametrize("ambiguous", [False, True])
+async def test_pdf_compares_with_web_listings_in_household(
+    client, auth_headers, db_session, test_user, brochure, ambiguous
+):
+    partner = User(
+        household_id=test_user.household_id,
+        google_id="partner-google-id",
+        email="partner@example.com",
+        name="Partner",
+        openai_api_key="test-key",
+    )
+    db_session.add(partner)
+    await db_session.flush()
+    web_url = "https://www.bellesdemeures.com/annonces/vente/288916059/"
+    existing = Listing(
+        household_id=partner.household_id,
+        user_id=partner.id,
+        source="seloger",
+        source_id="288916059",
+        external_url=web_url,
+        title="Penthouse in Passy",
+        bedrooms=4,
+    )
+    db_session.add(existing)
+    await db_session.flush()
+    favorite = Favorite(
+        household_id=partner.household_id,
+        listing_id=existing.id,
+        status=FavoriteStatus.visit_planned,
+    )
+    db_session.add(favorite)
+    galleries = [existing]
+    if ambiguous:
+        second = Listing(
+            household_id=partner.household_id,
+            user_id=partner.id,
+            source="pap",
+            title="Another property with the same gallery",
+        )
+        db_session.add(second)
+        await db_session.flush()
+        galleries.append(second)
+
+    saved_hashes = ["0000000000000000", "ffffffffffffffff", "a5a5a5a5a5a5a5a5"]
+    gallery = ["photos/living.jpg", "photos/bedroom.jpg", "photos/floorplan.jpg"]
+    for listing in galleries:
+        for position, (key, phash) in enumerate(
+            zip(gallery, saved_hashes, strict=True)
+        ):
+            db_session.add(
+                ListingPhoto(
+                    listing_id=listing.id, s3_key=key, phash=phash, position=position
+                )
+            )
+    await db_session.commit()
+
+    parsed = ListingPdf(pages=[], photos=[b"living room", b"bedroom", b"floor plan"])
+    extraction = PdfListing(
+        is_listing=True,
+        title="Family apartment in Paris 16e",
+        bedrooms=3,
+        keep_photo_numbers=[1, 2, 3],
+    )
+    headers = {**auth_headers, "Content-Type": "application/pdf"}
+    with (
+        patch("app.services.import_listing.read_listing_pdf", return_value=parsed),
+        patch(
+            "app.services.import_listing.extract_listing_from_pdf",
+            AsyncMock(return_value=extraction),
+        ) as extract,
+        patch(
+            "app.services.import_listing.compute_phash",
+            side_effect=["0000000000000003", *saved_hashes[1:]],
+        ),
+        patch("app.services.import_listing.get_storage"),
+        patch("app.services.import_listing.ensure_storage"),
+        patch(
+            "app.services.import_listing.upload_photo",
+            side_effect=[f"photos/pdf-{i}.jpg" for i in range(3)],
+        ) as upload,
+    ):
+        response = await client.post(
+            "/api/v1/listings/import-pdf", content=brochure, headers=headers
+        )
+        assert response.status_code == 200, response.text
+        repeated = await client.post(
+            "/api/v1/listings/import-pdf", content=brochure, headers=headers
+        )
+        assert repeated.status_code == 200, repeated.text
+
+    imported = response.json()
+    assert repeated.json()["favorite_id"] == imported["favorite_id"]
+    extract.assert_awaited_once()
+    assert imported["created"] is ambiguous
+    assert (imported["favorite_id"] != favorite.id) is ambiguous
+    if ambiguous:
+        assert upload.call_count == 3
+    else:
+        upload.assert_not_called()
+        assert existing.source_id == "288916059"
+        assert imported["listing"]["source"] == "seloger"
+        assert imported["listing"]["external_url"] == web_url
+        assert imported["listing"]["bedrooms"] == 4
+        assert [photo["s3_key"] for photo in imported["listing"]["photos"]] == gallery
+        assert favorite.status == FavoriteStatus.visit_planned
+        assert len((await db_session.scalars(select(Listing))).all()) == 1
+
+    favorite_url = f"/api/v1/favorites/{imported['favorite_id']}"
+    detail = await client.get(favorite_url, headers=auth_headers)
+    assert detail.json()["has_brochure"] is True
+    pdf = await client.get(f"{favorite_url}/brochure", headers=auth_headers)
+    assert pdf.status_code == 200
+    assert pdf.content == brochure

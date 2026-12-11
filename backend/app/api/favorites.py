@@ -204,8 +204,6 @@ async def get_favorite(
 
 
 async def _has_brochure(listing: Listing, db: AsyncSession) -> bool:
-    if listing.source != "pdf":
-        return False
     brochure_id = await db.scalar(
         select(ListingBrochure.listing_id).where(
             ListingBrochure.listing_id == listing.id
