@@ -9,9 +9,14 @@ import FavoriteDetail from "./FavoriteDetail";
 vi.mock("@/api/client", () => ({ default: { get: vi.fn(), patch: vi.fn() } }));
 vi.mock("@/api/photos", () => ({ photoUrl: (key: string) => `/photos/${key}` }));
 
-function setup(offer: string | null = null, works: string | null = null, hasBrochure = false) {
+function setup(
+  offer: string | null = null,
+  works: string | null = null,
+  hasBrochure = false,
+  externalUrl?: string,
+) {
   let favorite = {
-    id: 42, listing: { id: 1, title: "Paris apartment", source: "pap", price: 550000, photos: [] },
+    id: 42, listing: { id: 1, title: "Paris apartment", source: "pap", price: 550000, photos: [], external_url: externalUrl },
     comments: [], price_history: [], status: "to_contact", owner: null, created_at: "2026-10-19",
     visit_date: null, location: null, seller_name: null, seller_phone: null, seller_is_agency: false,
     offer_price: offer, renovation_budget: works, has_brochure: hasBrochure,
@@ -131,7 +136,7 @@ it("places a single share icon beside back navigation above the listing photos",
 });
 
 
-it("opens the brochure through the authenticated favorites API", async () => {
+it("keeps the original listing link alongside the authenticated PDF action", async () => {
   const replace = vi.fn();
   const open = vi.spyOn(window, "open").mockReturnValue({
     location: { replace },
@@ -139,8 +144,11 @@ it("opens the brochure through the authenticated favorites API", async () => {
     opener: window,
   } as unknown as Window);
   try {
-    setup(null, null, true);
-    await userEvent.click(await screen.findByRole("button", { name: "Open original PDF" }));
+    const externalUrl = "https://www.pap.fr/annonces/test-listing";
+    setup(null, null, true, externalUrl);
+    const brochure = await screen.findByRole("button", { name: "Open original PDF" });
+    expect(screen.getByRole("link", { name: /View original listing/ })).toHaveAttribute("href", externalUrl);
+    await userEvent.click(brochure);
     expect(client.get).toHaveBeenCalledWith("/favorites/42/brochure", { responseType: "blob" });
     await waitFor(() => expect(replace).toHaveBeenCalledWith(expect.stringMatching(/^blob:/)));
   } finally {

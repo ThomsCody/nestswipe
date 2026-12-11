@@ -440,16 +440,21 @@ export default function ListingDetailView({
               </section>
             )}
 
-            {sourceAction ?? (listing.external_url && (
-              <a
-                href={listing.external_url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex min-h-11 items-center text-sm font-medium text-indigo-600 hover:text-indigo-800 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-              >
-                View original listing &rarr;
-              </a>
-            ))}
+            {(listing.external_url || sourceAction) && (
+              <div className="flex flex-wrap items-start gap-x-6 gap-y-1">
+                {listing.external_url && (
+                  <a
+                    href={listing.external_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex min-h-11 items-center text-sm font-medium text-indigo-600 hover:text-indigo-800 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                  >
+                    View original listing &rarr;
+                  </a>
+                )}
+                {sourceAction}
+              </div>
+            )}
 
             {commentsSection}
 
