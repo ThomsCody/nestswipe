@@ -1,10 +1,13 @@
+from hashlib import sha256
 from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from app.api.auth import create_access_token
 from app.models.interaction import Favorite, FavoriteStatus
 from app.models.listing import Listing
+from app.models.user import Household, User
 from app.services.pdf_listing import PdfListing, read_listing_pdf
 from PIL import Image, ImageDraw
 from sqlalchemy import select
@@ -90,6 +93,11 @@ async def test_pdf_import_creates_favorite_with_gallery_and_reuses_it(
     assert repeated.json()["favorite_id"] == favorite.id
     assert repeated.json()["already_favorited"] is True
     assert repeated.json()["created"] is False
+    stored_pdf = await client.get(
+        f"/api/v1/favorites/{favorite.id}/brochure", headers=auth_headers
+    )
+    assert stored_pdf.status_code == 200
+    assert stored_pdf.content == brochure
     await db_session.refresh(favorite)
     assert favorite.status == FavoriteStatus.visit_planned
     upload.assert_called_once()
@@ -104,6 +112,68 @@ async def test_pdf_import_creates_favorite_with_gallery_and_reuses_it(
         "image_url",
     ]
     assert content[2]["text"] == "Candidate image 1"
+
+
+async def test_reupload_attaches_brochure_to_older_favorite(
+    client, auth_headers, db_session, test_user, brochure
+):
+    listing = Listing(
+        household_id=test_user.household_id,
+        user_id=test_user.id,
+        source="pdf",
+        source_id=sha256(brochure).hexdigest(),
+        title="Previously imported brochure",
+    )
+    db_session.add(listing)
+    await db_session.flush()
+    favorite = Favorite(
+        household_id=test_user.household_id,
+        listing_id=listing.id,
+        status=FavoriteStatus.visit_planned,
+    )
+    db_session.add(favorite)
+    other_household = Household(name="Other household")
+    db_session.add(other_household)
+    await db_session.flush()
+    other_user = User(
+        household_id=other_household.id,
+        google_id="other-google-id",
+        email="other@example.com",
+        name="Other user",
+    )
+    db_session.add(other_user)
+    await db_session.commit()
+
+    favorite_url = f"/api/v1/favorites/{favorite.id}"
+    brochure_url = f"{favorite_url}/brochure"
+    detail = await client.get(favorite_url, headers=auth_headers)
+    assert detail.json()["has_brochure"] is False
+    assert (await client.get(brochure_url, headers=auth_headers)).status_code == 404
+
+    with patch(
+        "app.services.import_listing.extract_listing_from_pdf", new_callable=AsyncMock
+    ) as extract:
+        imported = await client.post(
+            "/api/v1/listings/import-pdf",
+            content=brochure,
+            headers={**auth_headers, "Content-Type": "application/pdf"},
+        )
+    assert imported.status_code == 200, imported.text
+    assert imported.json()["favorite_id"] == favorite.id
+    extract.assert_not_awaited()
+
+    detail = await client.get(favorite_url, headers=auth_headers)
+    assert detail.json()["has_brochure"] is True
+    assert detail.json()["status"] == "visit_planned"
+    response = await client.get(brochure_url, headers=auth_headers)
+    assert response.status_code == 200
+    assert response.content == brochure
+    assert response.headers["Content-Type"] == "application/pdf"
+    assert response.headers["Cache-Control"] == "private, no-store"
+
+    other_headers = {"Authorization": f"Bearer {create_access_token(other_user.id)}"}
+    assert (await client.get(brochure_url, headers=other_headers)).status_code == 404
+    assert (await client.get(brochure_url)).status_code == 401
 
 
 async def test_not_a_listing_is_not_saved(

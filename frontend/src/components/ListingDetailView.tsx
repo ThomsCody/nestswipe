@@ -342,6 +342,7 @@ export interface ListingDetailViewProps {
   backLabel?: string;
   backTo?: string;
   headerAction?: ReactNode;
+  sourceAction?: ReactNode;
   managementPanel?: ReactNode;
   commentsSection?: ReactNode;
   bottomAction?: ReactNode;
@@ -355,6 +356,7 @@ export default function ListingDetailView({
   backLabel,
   backTo,
   headerAction,
+  sourceAction,
   managementPanel,
   commentsSection,
   bottomAction,
@@ -438,7 +440,7 @@ export default function ListingDetailView({
               </section>
             )}
 
-            {listing.external_url && (
+            {sourceAction ?? (listing.external_url && (
               <a
                 href={listing.external_url}
                 target="_blank"
@@ -447,7 +449,7 @@ export default function ListingDetailView({
               >
                 View original listing &rarr;
               </a>
-            )}
+            ))}
 
             {commentsSection}
 

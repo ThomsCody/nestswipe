@@ -50,6 +50,7 @@ class FavoriteDetailResponse(BaseModel):
     created_at: str
     offer_price: Decimal | None = None
     renovation_budget: Decimal | None = None
+    has_brochure: bool = False
 
     @field_serializer("offer_price", "renovation_budget")
     def serialize_money(self, value: Decimal | None) -> str | None:

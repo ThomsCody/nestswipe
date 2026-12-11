@@ -1,7 +1,16 @@
 import re
 from datetime import datetime
+from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    HTTPException,
+    Query,
+    Response,
+    status,
+)
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -9,10 +18,9 @@ from sqlalchemy.orm import selectinload
 from app.api.deps import get_current_user
 from app.database import get_db
 from app.models.interaction import Comment, Favorite, FavoriteStatus
-from app.models.listing import Listing
+from app.models.listing import Listing, ListingBrochure
 from app.models.notification import Notification
 from app.models.user import Household, User
-from app.services.email import send_assignment_email
 from app.schemas.favorite import (
     CommentCreateRequest,
     CommentResponse,
@@ -23,7 +31,7 @@ from app.schemas.favorite import (
     FavoriteUpdateRequest,
 )
 from app.schemas.listing import ListingResponse, PhotoResponse, PriceHistoryItem
-from app.services.email import send_mention_email
+from app.services.email import send_assignment_email, send_mention_email
 
 router = APIRouter()
 
@@ -163,6 +171,7 @@ async def get_favorite(
     return FavoriteDetailResponse(
         id=fav.id,
         listing=_listing_response(fav.listing),
+        has_brochure=await _has_brochure(fav.listing, db),
         comments=[
             CommentResponse(
                 id=c.id,
@@ -191,6 +200,41 @@ async def get_favorite(
         if fav.owner
         else None,
         created_at=fav.created_at.isoformat(),
+    )
+
+
+async def _has_brochure(listing: Listing, db: AsyncSession) -> bool:
+    if listing.source != "pdf":
+        return False
+    brochure_id = await db.scalar(
+        select(ListingBrochure.listing_id).where(
+            ListingBrochure.listing_id == listing.id
+        )
+    )
+    return brochure_id is not None
+
+
+@router.get("/{favorite_id}/brochure", response_class=Response)
+async def get_favorite_brochure(
+    favorite_id: int,
+    user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    data = await db.scalar(
+        select(ListingBrochure.data)
+        .join(Favorite, Favorite.listing_id == ListingBrochure.listing_id)
+        .where(Favorite.id == favorite_id, Favorite.household_id == user.household_id)
+    )
+    if data is None:
+        raise HTTPException(status_code=404, detail="Brochure not found")
+    return Response(
+        content=data,
+        media_type="application/pdf",
+        headers={
+            "Cache-Control": "private, no-store",
+            "Content-Disposition": 'attachment; filename="listing.pdf"',
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 
 
@@ -276,6 +320,7 @@ async def update_favorite(
     return FavoriteDetailResponse(
         id=fav.id,
         listing=_listing_response(fav.listing),
+        has_brochure=await _has_brochure(fav.listing, db),
         comments=[
             CommentResponse(
                 id=c.id,

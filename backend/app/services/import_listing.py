@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
 from app.models.interaction import Favorite, FavoriteStatus
-from app.models.listing import Listing, ListingPhoto, PriceHistory
+from app.models.listing import Listing, ListingBrochure, ListingPhoto, PriceHistory
 from app.models.user import Household, User
 from app.services.browser_scraper import (
     MAX_PHOTOS_PER_LISTING,
@@ -210,6 +210,13 @@ async def import_listing_from_pdf(
     )
     existing = await _find_pdf_import(db, household_id, source_id)
     if existing:
+        brochure_id = await db.scalar(
+            select(ListingBrochure.listing_id).where(
+                ListingBrochure.listing_id == existing.id
+            )
+        )
+        if brochure_id is None:
+            db.add(ListingBrochure(listing_id=existing.id, data=data))
         favorite, already_favorited = await _get_or_create_favorite(
             db, existing, household_id
         )
@@ -224,7 +231,7 @@ async def import_listing_from_pdf(
             "The previous import was removed. Please try again.", status_code=409
         )
     extracted, photos = prepared
-    return await _save_import(user, db, "pdf", extracted, None, photos)
+    return await _save_import(user, db, "pdf", extracted, None, photos, brochure=data)
 
 
 async def _save_import(
@@ -235,6 +242,8 @@ async def _save_import(
     fingerprint: str | None,
     photo_data: Sequence[PhotoData],
     existing: Listing | None = None,
+    *,
+    brochure: bytes | None = None,
 ) -> ImportResult:
     price_per_sqm = None
     if extracted.price and extracted.sqm and extracted.sqm > 0:
@@ -305,6 +314,9 @@ async def _save_import(
             db.add(PriceHistory(listing_id=listing.id, price=extracted.price))
 
         logger.info("Created new listing %d from %s", listing.id, source)
+
+    if brochure is not None:
+        db.add(ListingBrochure(listing_id=listing.id, data=brochure))
 
     # Replace the gallery only once fresh photos have downloaded and passed classification.
     replaced_keys: set[str] = set()

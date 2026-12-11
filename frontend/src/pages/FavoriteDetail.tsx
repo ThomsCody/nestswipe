@@ -7,6 +7,7 @@ import ListingDetailView, { ContactForm, CommentsSection } from "@/components/Li
 import type { HouseholdMember } from "@/components/ListingDetailView";
 import ErrorBox from "@/components/ErrorBox";
 import OfferSection from "@/components/OfferSection";
+import OpenBrochureButton from "@/components/OpenBrochureButton";
 import ShareFavorite from "@/components/ShareFavorite";
 
 interface FavoriteOwner {
@@ -20,6 +21,7 @@ interface FavoriteDetailData {
   listing: Listing;
   comments: Comment[];
   price_history: PriceHistoryEntry[];
+  has_brochure?: boolean;
   visit_date: string | null;
   location: string | null;
   seller_name: string | null;
@@ -151,6 +153,7 @@ export default function FavoriteDetail() {
     <ListingDetailView
       listing={data.listing}
       priceHistory={data.price_history}
+      sourceAction={data.has_brochure ? <OpenBrochureButton key={data.id} favoriteId={data.id} /> : undefined}
       backLabel="Back to favorites"
       backTo="/favorites"
       headerAction={<ShareFavorite key={`share-${data.id}`} favoriteId={data.id} />}
