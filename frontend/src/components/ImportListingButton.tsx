@@ -39,13 +39,14 @@ export default function ImportListingButton() {
         headers: { "Content-Type": "application/pdf" },
       })).data;
     },
-    onSuccess: () => {
+    onSuccess: (data) => {
       setUrl("");
       setPdf(null);
       if (inputRef.current && inputRef.current.type === "file") {
         inputRef.current.value = "";
       }
       queryClient.invalidateQueries({ queryKey: ["favorites"] });
+      queryClient.invalidateQueries({ queryKey: ["favorite", String(data.favorite_id)] });
     },
     onError: (err) => {
       const detail = err.response?.data?.detail;

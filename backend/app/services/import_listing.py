@@ -257,6 +257,7 @@ async def import_listing_from_pdf(
         )
     if existing is not None:
         await _attach_brochure(db, existing.id, data, source_id)
+        existing.last_seen_at = datetime.now(UTC)
         favorite, already_favorited = await _get_or_create_favorite(
             db, existing, household_id
         )

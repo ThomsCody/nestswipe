@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from hashlib import sha256
 from io import BytesIO
 from types import SimpleNamespace
@@ -256,6 +257,10 @@ async def test_pdf_compares_with_web_listings_in_household(
     db_session.add(partner)
     await db_session.flush()
     web_url = "https://www.bellesdemeures.com/annonces/vente/288916059/"
+    first_seen = datetime(2026, 10, 1, tzinfo=UTC)
+    old_update = datetime(2026, 10, 2, tzinfo=UTC)
+    attachment_time = datetime(2026, 10, 3, tzinfo=UTC)
+    reupload_time = datetime(2026, 10, 4, tzinfo=UTC)
     existing = Listing(
         household_id=partner.household_id,
         user_id=partner.id,
@@ -264,6 +269,8 @@ async def test_pdf_compares_with_web_listings_in_household(
         external_url=web_url,
         title="Penthouse in Passy",
         bedrooms=4,
+        first_seen_at=first_seen,
+        last_seen_at=old_update,
     )
     db_session.add(existing)
     await db_session.flush()
@@ -307,6 +314,7 @@ async def test_pdf_compares_with_web_listings_in_household(
     )
     headers = {**auth_headers, "Content-Type": "application/pdf"}
     with (
+        patch("app.services.import_listing.datetime", wraps=datetime) as clock,
         patch("app.services.import_listing.read_listing_pdf", return_value=parsed),
         patch(
             "app.services.import_listing.extract_listing_from_pdf",
@@ -323,6 +331,7 @@ async def test_pdf_compares_with_web_listings_in_household(
             side_effect=[f"photos/pdf-{i}.jpg" for i in range(3)],
         ) as upload,
     ):
+        clock.now.side_effect = [attachment_time, reupload_time]
         response = await client.post(
             "/api/v1/listings/import-pdf", content=brochure, headers=headers
         )
@@ -345,6 +354,24 @@ async def test_pdf_compares_with_web_listings_in_household(
         assert imported["listing"]["source"] == "seloger"
         assert imported["listing"]["external_url"] == web_url
         assert imported["listing"]["bedrooms"] == 4
+        assert (
+            datetime.fromisoformat(imported["listing"]["first_seen_at"]).replace(
+                tzinfo=UTC
+            )
+            == first_seen
+        )
+        assert (
+            datetime.fromisoformat(imported["listing"]["last_seen_at"]).replace(
+                tzinfo=UTC
+            )
+            == attachment_time
+        )
+        assert (
+            datetime.fromisoformat(repeated.json()["listing"]["last_seen_at"]).replace(
+                tzinfo=UTC
+            )
+            == reupload_time
+        )
         assert [photo["s3_key"] for photo in imported["listing"]["photos"]] == gallery
         assert favorite.status == FavoriteStatus.visit_planned
         assert len((await db_session.scalars(select(Listing))).all()) == 1
