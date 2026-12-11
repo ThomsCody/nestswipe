@@ -94,7 +94,7 @@ async def import_listing_from_url(
     source = detect_source_from_url(url)
     if not source:
         raise ImportError(
-            "Unsupported domain. Supported: seloger, pap, leboncoin, consultantsimmobilier, barnes, junot, jinka, engelvoelkers."
+            "Unsupported domain. Supported: seloger, pap, leboncoin, consultantsimmobilier, barnes, junot, jinka, engelvoelkers, cobalt."
         )
 
     api_key = await _import_api_key(user, db)

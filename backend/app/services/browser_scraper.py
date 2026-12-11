@@ -3,7 +3,7 @@ import json
 import logging
 import re
 from dataclasses import dataclass, field
-from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlunparse
 
 import httpx
 from bs4 import BeautifulSoup
@@ -139,6 +139,7 @@ URL_SOURCE_MAP = {
     "leboncoin.fr": "leboncoin",
     "jinka.fr": "jinka",
     "engelvoelkers.com": "engelvoelkers",
+    "cobalt-immobilier.fr": "cobalt",
 }
 
 
@@ -238,6 +239,9 @@ def _extract_source_id(url: str, source: str) -> str | None:
         # or: https://www.leboncoin.fr/ad/ventes_immobilieres/3183368834
         match = re.search(r"/(?:vi|ad/[^/]+)/(\d+)", url)
         return match.group(1) if match else None
+    elif source == "cobalt":
+        match = re.fullmatch(r"/vente/(?:[^/]+/)+(\d+)-[^/]+/?", urlparse(url).path)
+        return match[1] if match else None
     elif source == "jinka":
         match = re.fullmatch(
             r"/ad/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})/?",
@@ -413,7 +417,14 @@ def _extract_photos_from_html(
             if label_match:
                 raw_labels[url] = label_match.group(1)
 
-    if engel_listing:
+    if source == "cobalt":
+        # The carousel uses protocol-relative URLs in its lazy-loaded images.
+        candidate_urls = [
+            urljoin("https://www.cobalt-immobilier.fr/", url)
+            for image in soup.find_all("img", class_="slider-img__img")
+            if (url := image.get("data-src") or image.get("src"))
+        ]
+    elif engel_listing:
         candidate_urls = engel_urls
     elif jinka_urls:
         candidate_urls = jinka_urls
@@ -483,7 +494,7 @@ def _extract_photos_from_html(
         # Gallery URLs can be signed, including their transformation parameters.
         normalized = (
             url
-            if jinka_target or engel_id or url in seloger_urls
+            if jinka_target or engel_id or url in seloger_urls or source == "cobalt"
             else _normalize_photo_url(url)
         )
         base = normalized.split("?")[0]

@@ -542,3 +542,37 @@ async def test_redirect_safety_is_kept_for_session_and_listing_request(
     assert result.page_text
     assert factory.call_args.kwargs["allow_redirects"] == scraper.CurlFollow.SAFE
     assert normal.get.await_args.kwargs["allow_redirects"] == scraper.CurlFollow.SAFE
+
+
+async def test_cobalt_import_reads_the_property_carousel_and_listing_id():
+    url = (
+        "https://www.cobalt-immobilier.fr/vente/7-paris/appartement/t5/"
+        "5323-bel-appartement-familial-au-coeur-du-16eme/"
+    )
+    html = """
+    <meta property="og:image" content="//cobaltimmo.staticlbi.com/banner.jpg">
+    <h1>Appartement familial à Paris</h1>
+    <p>Appartement de cinq pièces près du métro Jasmin, à 1 150 000 euros.</p>
+    <img class="slider-img__img" src="data:image/svg+xml,placeholder"
+         data-src="//cobaltimmo.staticlbi.com/1600xauto/images/biens/living-room.png">
+    <img class="slider-img__img"
+         data-src="//cobaltimmo.staticlbi.com/1600xauto/images/biens/bedroom.jpg?w=1600">
+    <img class="slider-img__img"
+         data-src="//cobaltimmo.staticlbi.com/800xauto/images/biens/living-room.png">
+    <img src="https://www.cobalt-immobilier.fr/images/another-property.jpg">
+    """
+    tracked = url + "?utm_source=alert"
+    source = scraper.detect_source_from_url(tracked)
+    assert source == "cobalt"
+
+    http = session(response(body=html, url=tracked))
+    with patch.object(scraper, "AsyncSession", return_value=http):
+        scraped = await scraper.scrape_listing(tracked, source)
+
+    assert scraped.resolved_url == url
+    assert scraped.source_id == "5323"
+    assert "1 150 000 euros" in scraped.page_text
+    assert scraped.photo_urls == [
+        "https://cobaltimmo.staticlbi.com/1600xauto/images/biens/living-room.png",
+        "https://cobaltimmo.staticlbi.com/1600xauto/images/biens/bedroom.jpg?w=1600",
+    ]
